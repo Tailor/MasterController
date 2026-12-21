@@ -13,7 +13,7 @@ const TEMP_CONFIG = {
  * MasterTemp - Temporary data storage utility
  *
  * Provides a simple key-value store for temporary data within a request lifecycle.
- * Thread-safe when used per-request (each request gets its own instance).
+ * Each request gets its own, as `obj.temp`.
  *
  * Features:
  * - Type-safe storage with validation
@@ -27,13 +27,9 @@ const TEMP_CONFIG = {
  */
 class MasterTemp{
 
-    temp = {};
-    _reservedKeys = new Set(['temp', '_master', '__masterCache', '_reservedKeys', 'add', 'get', 'has', 'clear', 'clearAll', 'keys', 'size', 'isEmpty', 'toJSON']);
+    static #reservedKeys = new Set(['temp', '_master', '__masterCache', '_reservedKeys', 'add', 'get', 'has', 'clear', 'clearAll', 'keys', 'size', 'isEmpty', 'toJSON']);
 
-    constructor(master) {
-        // Constructor injection (replaces previous lazy require pattern)
-        this._master = master;
-    }
+    temp = {};
 
     /**
      * Validate key name for security and correctness
@@ -52,7 +48,7 @@ class MasterTemp{
             throw new Error('Key name cannot be empty');
         }
 
-        if (this._reservedKeys.has(name)) {
+        if (MasterTemp.#reservedKeys.has(name)) {
             throw new Error(`Key name '${name}' is reserved and cannot be used`);
         }
 

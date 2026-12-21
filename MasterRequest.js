@@ -82,13 +82,15 @@ function parseRequestUrl(rawUrl) {
  *
  * Includes DoS protection via configurable size limits
  *
+ * There is one instance per server. Everything about a request being read (its query,
+ * body, upload and response) is local to its getRequestParam() call.
+ *
  * @class MasterRequest
  */
 class MasterRequest{
-   parsedURL = {};
-    request = {};
-    response = {};
-    __requestId = null;
+    // One instance serves every request, so nothing about a request may be kept on it.
+    // Ids are held by request object and go with it.
+    static #requestIds = new WeakMap();
 
     constructor(master) {
         // Constructor injection (replaces previous lazy require pattern)
@@ -207,7 +209,8 @@ class MasterRequest{
     }
 
     const $that = this;
-    $that.response = res;
+    const parsed = {};
+    const httpRequest = requestOrContext.request || requestOrContext;
 
     // Return Promise with proper error handling
     return new Promise(function (resolve, reject) {
@@ -215,7 +218,7 @@ class MasterRequest{
             // BACKWARD COMPATIBILITY: Support both old and new patterns
             // New pattern (v1.3.x pipeline): Pass context with requrl property
             // Old pattern (pre-v1.3.x): Pass request with requrl property
-            const request = requestOrContext.request || requestOrContext;
+            const request = httpRequest;
 
             // SECURITY: Validate headers before processing
             const securityCheck = $that._validateSecurityHeaders(request);
@@ -223,7 +226,7 @@ class MasterRequest{
                 logger.warn({
                     code: 'MC_REQ_SECURITY_VALIDATION_FAILED',
                     message: 'Request failed security validation',
-                    requestId: $that.getRequestId(),
+                    requestId: $that.getRequestId(httpRequest),
                     reason: securityCheck.reason
                 });
                 reject(new Error(securityCheck.reason));
@@ -237,15 +240,14 @@ class MasterRequest{
             }
 
             const querydata = typeof requrl === 'string' ? parseRequestUrl(requrl) : requrl;
-            $that.parsedURL.query = querydata.query;
-            $that.form = new IncomingForm($that.options.formidable);
+            parsed.query = querydata.query;
             if(request.headers['content-type'] || request.headers['transfer-encoding'] ){
                     const contentType = contentTypeManager.parse(request);
                     switch(contentType.type){
                         case CONTENT_TYPES.FORM_URLENCODED:
                             $that.urlEncodeStream(request, function(data){
-                                $that.parsedURL.formData = data;
-                                resolve($that.parsedURL);
+                                parsed.formData = data;
+                                resolve(parsed);
                             });                      
                         break 
                         case CONTENT_TYPES.MULTIPART_FORM:
@@ -258,26 +260,28 @@ class MasterRequest{
                                 // emits raw field names verbatim; without a
                                 // null proto, `fields.__proto__ = value`
                                 // sets the prototype rather than a property.
-                                $that.parsedURL.formData = {
+                                parsed.formData = {
                                     files : Object.create(null),
                                     fields : Object.create(null)
                                 };
+
+                                const form = new IncomingForm($that.options.formidable);
 
                                 // Track uploaded files for cleanup on error
                                 const uploadedFiles = [];
                                 let uploadAborted = false;
                                 let totalUploadedSize = 0; // CRITICAL: Track total upload size
 
-                                $that.form.on('field', function(field, value) {
-                                    $that.parsedURL.formData.fields[field] = value;
+                                form.on('field', function(field, value) {
+                                    parsed.formData.fields[field] = value;
                                 });
 
-                                $that.form.on('fileBegin', function(formname, file) {
+                                form.on('fileBegin', function(formname, file) {
                                     // Track file for potential cleanup
                                     uploadedFiles.push(file);
                                 });
 
-                                $that.form.on('file', function(field, file) {
+                                form.on('file', function(field, file) {
                                     file.extension = file.name === undefined ? path.extname(file.originalFilename) : path.extname(file.name);
 
                                     // CRITICAL: Track total uploaded size across all files
@@ -290,7 +294,7 @@ class MasterRequest{
                                         logger.error({
                                             code: 'MC_REQ_UPLOAD_SIZE_EXCEEDED',
                                             message: 'Total upload size exceeds limit',
-                                            requestId: $that.getRequestId(),
+                                            requestId: $that.getRequestId(httpRequest),
                                             totalSize: totalUploadedSize,
                                             maxSize: maxTotalSize
                                         });
@@ -299,7 +303,7 @@ class MasterRequest{
                                         Promise.all(
                                             uploadedFiles
                                                 .filter(f => f.filepath)
-                                                .map(f => $that.deleteFileBuffer(f.filepath))
+                                                .map(f => $that.deleteFileBuffer(f.filepath, httpRequest))
                                         ).catch(() => {
                                             // Cleanup errors already logged by deleteFileBuffer
                                         });
@@ -308,31 +312,31 @@ class MasterRequest{
                                         return;
                                     }
 
-                                    if(Array.isArray($that.parsedURL.formData.files[field])){
-                                        $that.parsedURL.formData.files[field].push(file);
+                                    if(Array.isArray(parsed.formData.files[field])){
+                                        parsed.formData.files[field].push(file);
                                     }
                                     else{
-                                        $that.parsedURL.formData.files[field] = [];
-                                        $that.parsedURL.formData.files[field].push(file);
+                                        parsed.formData.files[field] = [];
+                                        parsed.formData.files[field].push(file);
                                     }
 
                                     // CRITICAL: Log file upload for security audit trail
                                     logger.info({
                                         code: 'MC_REQ_FILE_UPLOADED',
                                         message: 'File uploaded',
-                                        requestId: $that.getRequestId(),
+                                        requestId: $that.getRequestId(httpRequest),
                                         filename: file.originalFilename || file.name,
                                         size: file.size
                                     });
                                 });
 
-                                $that.form.on('error', function(err) {
+                                form.on('error', function(err) {
                                     // CRITICAL: Handle upload errors
                                     uploadAborted = true;
                                     logger.error({
                                         code: 'MC_REQ_UPLOAD_ERROR',
                                         message: 'File upload error',
-                                        requestId: $that.getRequestId(),
+                                        requestId: $that.getRequestId(httpRequest),
                                         error: err.message
                                     });
 
@@ -340,7 +344,7 @@ class MasterRequest{
                                     Promise.all(
                                         uploadedFiles
                                             .filter(file => file.filepath)
-                                            .map(file => $that.deleteFileBuffer(file.filepath))
+                                            .map(file => $that.deleteFileBuffer(file.filepath, httpRequest))
                                     ).catch(() => {
                                         // Cleanup errors already logged by deleteFileBuffer
                                     });
@@ -348,20 +352,20 @@ class MasterRequest{
                                     reject(new Error(`File upload failed: ${err.message}`));
                                 });
 
-                                $that.form.on('aborted', function() {
+                                form.on('aborted', function() {
                                     // CRITICAL: Handle client abort (connection closed)
                                     uploadAborted = true;
                                     logger.warn({
                                         code: 'MC_REQ_UPLOAD_ABORTED',
                                         message: 'File upload aborted by client',
-                                        requestId: $that.getRequestId()
+                                        requestId: $that.getRequestId(httpRequest)
                                     });
 
                                     // Cleanup temporary files (async)
                                     Promise.all(
                                         uploadedFiles
                                             .filter(file => file.filepath)
-                                            .map(file => $that.deleteFileBuffer(file.filepath))
+                                            .map(file => $that.deleteFileBuffer(file.filepath, httpRequest))
                                     ).catch(() => {
                                         // Cleanup errors already logged by deleteFileBuffer
                                     });
@@ -369,44 +373,44 @@ class MasterRequest{
                                     reject(new Error('File upload aborted by client'));
                                 });
 
-                                $that.form.on('end', function() {
+                                form.on('end', function() {
                                     // Only resolve if upload wasn't aborted
                                     if (!uploadAborted) {
-                                        resolve($that.parsedURL);
+                                        resolve(parsed);
                                     }
                                 });
 
-                                $that.form.parse(request);
+                                form.parse(request);
 
                             }else{
 
-                                resolve($that.parsedURL);
+                                resolve(parsed);
                                 logger.debug({
                                     code: 'MC_REQ_MULTIPART_SKIPPED',
                                     message: 'Multipart form-data parsing disabled',
-                                    requestId: $that.getRequestId()
+                                    requestId: $that.getRequestId(httpRequest)
                                 });
                             }
                         break
                         case CONTENT_TYPES.JSON:
                             $that.jsonStream(request, function(data){
-                                $that.parsedURL.formData = data;
-                                resolve($that.parsedURL);
+                                parsed.formData = data;
+                                resolve(parsed);
                             });  
 
                         break
                         case CONTENT_TYPES.HTML: 
                             $that.textStream(request, function(data){
-                                $that.parsedURL.formData = {};
-                                $that.parsedURL.formData.textField = data;
-                                resolve($that.parsedURL);
+                                parsed.formData = {};
+                                parsed.formData.textField = data;
+                                resolve(parsed);
                             });  
 
                         break
                         case CONTENT_TYPES.PLAIN: 
                         $that.fetchData(request, function(data){
-                            $that.parsedURL.formData = data;
-                            resolve($that.parsedURL);
+                            parsed.formData = data;
+                            resolve(parsed);
 
                         });
 
@@ -417,21 +421,21 @@ class MasterRequest{
                             logger.warn({
                                 code: 'MC_REQ_UNSUPPORTED_CONTENT_TYPE',
                                 message: 'Unsupported content type',
-                                requestId: $that.getRequestId(),
+                                requestId: $that.getRequestId(httpRequest),
                                 contentType: contentType.type
                             });
                       }
 
                 }
                 else{
-                    resolve($that.parsedURL);
+                    resolve(parsed);
                 }
         } catch (error) {
             // Catch any synchronous errors in Promise executor
             logger.error({
                 code: 'MC_REQ_PARSE_ERROR',
                 message: 'Failed to parse request',
-                requestId: $that.getRequestId(),
+                requestId: $that.getRequestId(httpRequest),
                 error: error.message,
                 stack: error.stack
             });
@@ -442,7 +446,7 @@ class MasterRequest{
         logger.error({
             code: 'MC_REQ_UNHANDLED_REJECTION',
             message: 'Unhandled promise rejection in getRequestParam',
-            requestId: this.getRequestId(),
+            requestId: this.getRequestId(httpRequest),
             error: error.message,
             stack: error.stack
         });
@@ -504,23 +508,19 @@ class MasterRequest{
    * Checks for x-request-id header first, then generates a unique ID.
    * Used for correlating logs and tracking requests through the system.
    *
+   * @param {Request} request - HTTP request the id is for
    * @returns {string} Unique request identifier
    * @example
-   * const reqId = this.getRequestId();
+   * const reqId = this.getRequestId(request);
    * logger.info({ requestId: reqId, message: 'Processing request' });
    */
-  getRequestId() {
-      if (!this.__requestId) {
-          // Check for existing request ID header
-          const headerReqId = this.request?.headers?.['x-request-id'];
-          if (headerReqId) {
-              this.__requestId = headerReqId;
-          } else {
-              // Generate new request ID: req_timestamp_random
-              this.__requestId = `req_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-          }
+  getRequestId(request) {
+      let id = MasterRequest.#requestIds.get(request);
+      if (!id) {
+          id = request?.headers?.['x-request-id'] || `req_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+          if (request) MasterRequest.#requestIds.set(request, id);
       }
-      return this.__requestId;
+      return id;
   }
 
   /**
@@ -530,17 +530,18 @@ class MasterRequest{
    * and calls callback with error object.
    *
    * @private
+   * @param {Request} request - HTTP request being read
    * @param {string} code - Error code for logging
    * @param {string} message - Human-readable error message
    * @param {Function} callback - Callback function to invoke with error
    * @param {Object} details - Additional error details
    * @returns {void}
    */
-  _handleStreamError(code, message, callback, details = {}) {
+  _handleStreamError(request, code, message, callback, details = {}) {
       logger.error({
           code,
           message,
-          requestId: this.getRequestId(),
+          requestId: this.getRequestId(request),
           ...details
       });
 
@@ -591,6 +592,7 @@ class MasterRequest{
               errorOccurred = true;
               request.destroy();
               this._handleStreamError(
+                  request,
                   'MC_REQ_TEXT_PAYLOAD_TOO_LARGE',
                   'Payload too large',
                   func,
@@ -612,6 +614,7 @@ class MasterRequest{
                 func(responseData);
               } catch (err) {
                 this._handleStreamError(
+                    request,
                     'MC_REQ_TEXT_PROCESSING_ERROR',
                     'Error processing text/plain',
                     func,
@@ -625,6 +628,7 @@ class MasterRequest{
             if (errorOccurred) return;
             errorOccurred = true;
             this._handleStreamError(
+                request,
                 'MC_REQ_STREAM_ERROR',
                 'Stream error in fetchData',
                 func,
@@ -638,13 +642,14 @@ class MasterRequest{
             logger.warn({
                 code: 'MC_REQ_ABORTED',
                 message: 'Request aborted in fetchData',
-                requestId: this.getRequestId()
+                requestId: this.getRequestId(request)
             });
             func({ error: 'Request aborted' });
         });
 
     } catch (error) {
       this._handleStreamError(
+          request,
           'MC_REQ_FETCH_FAILED',
           'Failed to fetch data',
           func,
@@ -661,6 +666,7 @@ class MasterRequest{
    * proper error propagation.
    *
    * @param {string} filePath - Absolute path to temporary file
+   * @param {Request} [request] - HTTP request it was uploaded with, for the log lines
    * @returns {Promise<void>}
    * @throws {Error} If file deletion fails (error is logged but not thrown)
    * @example
@@ -672,13 +678,13 @@ class MasterRequest{
    *   console.error('Cleanup failed:', err);
    * }
    */
-  async deleteFileBuffer(filePath){
+  async deleteFileBuffer(filePath, request){
     // Input validation
     if (!filePath || typeof filePath !== 'string') {
         logger.error({
             code: 'MC_REQ_INVALID_FILE_PATH',
             message: 'deleteFileBuffer() requires a valid file path string',
-            requestId: this.getRequestId(),
+            requestId: request && this.getRequestId(request),
             filePath
         });
         return;
@@ -689,14 +695,14 @@ class MasterRequest{
         logger.debug({
             code: 'MC_REQ_FILE_DELETED',
             message: 'Temporary file deleted',
-            requestId: this.getRequestId(),
+            requestId: request && this.getRequestId(request),
             filePath
         });
     } catch (err) {
         logger.error({
             code: 'MC_REQ_FILE_DELETE_FAILED',
             message: 'Failed to delete temporary file',
-            requestId: this.getRequestId(),
+            requestId: request && this.getRequestId(request),
             filePath,
             error: err.message
         });
@@ -742,6 +748,7 @@ class MasterRequest{
               errorOccurred = true;
               request.destroy();
               this._handleStreamError(
+                  request,
                   'MC_REQ_FORM_DATA_TOO_LARGE',
                   'Payload too large',
                   func,
@@ -780,6 +787,7 @@ class MasterRequest{
           if (errorOccurred) return;
           errorOccurred = true;
           this._handleStreamError(
+              request,
               'MC_REQ_STREAM_ERROR',
               'Stream error in urlEncodeStream',
               func,
@@ -793,7 +801,7 @@ class MasterRequest{
           logger.warn({
               code: 'MC_REQ_ABORTED',
               message: 'Request aborted in urlEncodeStream',
-              requestId: this.getRequestId()
+              requestId: this.getRequestId(request)
           });
           func({ error: 'Request aborted' });
       });
@@ -845,6 +853,7 @@ class MasterRequest{
               errorOccurred = true;
               request.destroy();
               this._handleStreamError(
+                  request,
                   'MC_REQ_JSON_PAYLOAD_TOO_LARGE',
                   'JSON payload too large',
                   func,
@@ -875,6 +884,7 @@ class MasterRequest{
             } catch (e) {
                 // Security: Don't fallback to qs.parse to avoid prototype pollution
                 this._handleStreamError(
+                    request,
                     'MC_REQ_INVALID_JSON',
                     'Invalid JSON',
                     func,
@@ -887,6 +897,7 @@ class MasterRequest{
           if (errorOccurred) return;
           errorOccurred = true;
           this._handleStreamError(
+              request,
               'MC_REQ_STREAM_ERROR',
               'Stream error in jsonStream',
               func,
@@ -900,7 +911,7 @@ class MasterRequest{
           logger.warn({
               code: 'MC_REQ_ABORTED',
               message: 'Request aborted in jsonStream',
-              requestId: this.getRequestId()
+              requestId: this.getRequestId(request)
           });
           func({ error: 'Request aborted' });
       });
@@ -947,6 +958,7 @@ class MasterRequest{
               errorOccurred = true;
               request.destroy();
               this._handleStreamError(
+                  request,
                   'MC_REQ_TEXT_PAYLOAD_TOO_LARGE',
                   'Text payload too large',
                   func,
@@ -968,6 +980,7 @@ class MasterRequest{
           if (errorOccurred) return;
           errorOccurred = true;
           this._handleStreamError(
+              request,
               'MC_REQ_STREAM_ERROR',
               'Stream error in textStream',
               func,
@@ -981,39 +994,12 @@ class MasterRequest{
           logger.warn({
               code: 'MC_REQ_ABORTED',
               message: 'Request aborted in textStream',
-              requestId: this.getRequestId()
+              requestId: this.getRequestId(request)
           });
           func({ error: 'Request aborted' });
       });
 
   }
-
-  /**
-   * Clear parsed request data and close response
-   *
-   * Resets parsedURL object and delegates to MasterAction.close() to send
-   * final response with appropriate content-type and status code.
-   *
-   * @param {number} code - HTTP status code
-   * @param {string} end - Response body content
-   * @returns {void}
-   * @example
-   * this.clear(200, 'OK');
-   * this.clear(404, JSON.stringify({ error: 'Not Found' }));
-   */
-    clear(code, end){
-        // Input validation
-        if (typeof code !== 'number' || code < 100 || code > 599) {
-            throw new TypeError('clear() code must be a valid HTTP status code (100-599)');
-        }
-
-        if (end === undefined || end === null) {
-            throw new TypeError('clear() end parameter is required');
-        }
-
-        this.parsedURL = {};
-        this._master.action.close(this.response, code, contentTypeManager.parse(this.request), end);
-    }
 }
 
 export { MasterRequest, parseRequestUrl };

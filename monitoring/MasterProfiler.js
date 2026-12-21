@@ -21,7 +21,6 @@ class MasterProfiler {
     // Performance data
     this.componentMetrics = new Map();
     this.requestMetrics = [];
-    this.currentRequest = null;
 
     // Marks
     this.marks = new Map();
@@ -127,15 +126,13 @@ class MasterProfiler {
 
     this.mark(`${id}:start`);
 
-    this.currentRequest = {
+    return {
       id,
       path,
       method,
       startTime: Date.now(),
       components: []
     };
-
-    return this.currentRequest;
   }
 
   /**
@@ -170,8 +167,6 @@ class MasterProfiler {
         duration: `${duration}ms`
       });
     }
-
-    this.currentRequest = null;
   }
 
   /**
@@ -355,7 +350,6 @@ class MasterProfiler {
     this.totalComponents = 0;
     this.slowComponents = 0;
     this.verySlowComponents = 0;
-    this.currentRequest = null;
 
     logger.info({
       code: 'MC_PERF_RESET',

@@ -7,6 +7,7 @@
  */
 
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 /**
  * CSP Presets for different environments
@@ -62,6 +63,9 @@ const PRODUCTION_CDN_CSP = {
   'upgrade-insecure-requests': []
 };
 
+// The nonce of the request being served. A field on CSPConfig would be shared by every request.
+const requestNonce = new AsyncLocalStorage();
+
 class CSPConfig {
   constructor(options = {}) {
     this.enabled = options.enabled !== false;
@@ -84,9 +88,6 @@ class CSPConfig {
 
     // Merge custom directives with preset
     this.directives = { ...preset, ...options.directives };
-
-    // Nonce store (cleared per request)
-    this.currentNonce = null;
   }
 
   /**
@@ -99,11 +100,7 @@ class CSPConfig {
         return;
       }
 
-      // Generate nonce for this request if needed
-      if (this.useNonce) {
-        this.currentNonce = this._generateNonce();
-        req.cspNonce = this.currentNonce;
-      }
+      if (this.useNonce) req.cspNonce = this._generateNonce();
 
       // Build CSP header
       const headerValue = this.buildHeader(req);
@@ -112,7 +109,8 @@ class CSPConfig {
       const headerName = this.reportOnly ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy';
       res.setHeader(headerName, headerValue);
 
-      if (typeof next === 'function') next();
+      // The rest of this request, and only it, sees this nonce through getNonce()
+      if (typeof next === 'function') requestNonce.run(req.cspNonce, next);
     };
   }
 
@@ -121,6 +119,7 @@ class CSPConfig {
    */
   buildHeader(req = null) {
     const directives = [];
+    const nonce = this.useNonce ? req?.cspNonce : null;
 
     for (const [directive, values] of Object.entries(this.directives)) {
       if (!values || values.length === 0) {
@@ -132,8 +131,8 @@ class CSPConfig {
       const sources = [...values];
 
       // Add nonce to script-src and style-src if enabled
-      if (this.useNonce && this.currentNonce && (directive === 'script-src' || directive === 'style-src')) {
-        sources.push(`'nonce-${this.currentNonce}'`);
+      if (nonce && (directive === 'script-src' || directive === 'style-src')) {
+        sources.push(`'nonce-${nonce}'`);
       }
 
       directives.push(`${directive} ${sources.join(' ')}`);
@@ -155,10 +154,10 @@ class CSPConfig {
   }
 
   /**
-   * Get current nonce (for use in templates)
+   * The nonce of the request being served (for use in templates), or null outside one
    */
   getNonce() {
-    return this.currentNonce;
+    return requestNonce.getStore() ?? null;
   }
 
   /**
@@ -215,7 +214,8 @@ class CSPConfig {
    * Helper to create nonce attribute for templates
    */
   nonceAttr() {
-    return this.currentNonce ? ` nonce="${this.currentNonce}"` : '';
+    const nonce = this.getNonce();
+    return nonce ? ` nonce="${nonce}"` : '';
   }
 
   /**
