@@ -619,7 +619,6 @@ function normalizeRoutePath(path) {
 class MasterRouter {
     currentRouteName = null
     _routes = {}
-    _currentRoute = null // Instance property instead of global
 
     constructor(master) {
         // Constructor injection (replaces previous lazy require pattern)
@@ -1007,24 +1006,6 @@ class MasterRouter {
                 routes : []
             };
         }
-    }
-
-    /**
-     * Get current route (deprecated - use requestObject.currentRoute instead)
-     * @deprecated Store route in requestObject.currentRoute for request isolation
-     * @returns {Object} Current route information
-     */
-    get currentRoute(){
-        return this._currentRoute;
-    }
-
-    /**
-     * Set current route (deprecated - use requestObject.currentRoute instead)
-     * @deprecated Store route in requestObject.currentRoute for request isolation
-     * @param {Object} data - Route data
-     */
-    set currentRoute(data){
-        this._currentRoute = data;
     }
 
     _addMimeList(mimeObject){

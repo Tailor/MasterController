@@ -78,11 +78,14 @@ class MasterCors{
 
 	load(params){
 		if(params){
-			this.response = params.response;
-			this.request = params.request;
+			// One MasterCors serves every request: keep this one's request and response on an
+			// object of its own, never on the shared instance.
+			const run = Object.create(this);
+			run.response = params.response;
+			run.request = params.request;
 			// Always signal that response may vary by Origin and requested headers/method
 			try {
-				this.response.setHeader('Vary', 'Origin, Access-Control-Request-Headers, Access-Control-Request-Method');
+				run.response.setHeader('Vary', 'Origin, Access-Control-Request-Headers, Access-Control-Request-Method');
 			} catch(error) {
 				logger.warn({
 					code: 'MC_CORS_VARY_HEADER_FAILED',
@@ -90,12 +93,12 @@ class MasterCors{
 					error: error.message
 				});
 			}
-			this.configureOrigin();
-			this.configureMethods()
-			this.configureAllowedHeaders();
-			this.configureExposeHeaders();
-			this.configureCredentials();
-			this.configureMaxAge();
+			run.configureOrigin();
+			run.configureMethods()
+			run.configureAllowedHeaders();
+			run.configureExposeHeaders();
+			run.configureCredentials();
+			run.configureMaxAge();
 		}
 		else{
 			logger.warn({

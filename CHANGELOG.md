@@ -1,5 +1,34 @@
 # MasterController Changelog
 
+## 2.13.0 — security: one request can no longer see another's data
+
+**Upgrade.** `npm install mastercontroller@^2.13.0`. Every earlier version is affected.
+
+- **Query, body and uploads no longer cross between requests.** The server has one
+  `MasterRequest`, and it kept the request being read on itself. Two things followed, both
+  reproduced in `test/request-isolation.test.js` for every body type:
+  - a request without a body was given the previous request's `params.formData`: its JSON,
+    form, text or uploaded files, whoever sent it;
+  - a request whose body took time to arrive was given the query of a request served
+    meanwhile, and two uploads at once mixed their fields and files.
+
+  All of it is now local to each `getRequestParam()` call. `params.formData` is `undefined`
+  when a request has no body, as it always was for the first one.
+- **`redirectToAction()` works.** It wrote the route to `master.router.currentRoute`, shared
+  by every request and read by nothing, and then threw. The route now goes with the request.
+- **`obj.temp` exists, one per request,** as the README has always said. There was only
+  `master.tempdata`, one store for the whole server.
+- **`csp.getNonce()` and `nonceAttr()` give the nonce of the request being served.** They
+  gave the newest one, whoever it was for.
+- **Log lines from the body parser carry their own request's id.** All of them carried the
+  first request's.
+- CORS and the profiler no longer hold on to the last request.
+
+Removed, because each was shared by every request: `master.tempdata` (use `obj.temp`),
+`master.router.currentRoute` (use `obj.currentRoute`), `csp.currentNonce` (use
+`csp.getNonce()`), and `master.request.parsedURL`, `.form`, `.request`, `.response` and
+`.clear()`, which always threw.
+
 ## 2.12.1 — a repeated object is written in full; only a real cycle becomes a marker
 
 No API changes. Upgrade with `npm install mastercontroller@^2.12.1`.

@@ -346,34 +346,18 @@ class MasterAction{
 	 * this.redirectToAction('users', 'show', 'GET', { id: 5 });
 	 */
 	redirectToAction(namespace, action, type, data, components){
-		// FIXED: Declare variables before if/else to avoid undefined reference
-		const resp = this.__requestObject.response;
-		const req = this.__requestObject.request;
+		const { request, response, requrl, pathName, state, user, temp } = this.__requestObject;
+		const root = components ? `${MasterAction._master.root}/components/${namespace}` : MasterAction._master.root;
 
+		// The route travels with the request. Kept on the router, it would be shared by every request.
 		const requestObj = {
+			request, response, requrl, pathName, state, user, temp,
 			toController : namespace,
 			toAction : action,
-			type : type,
-			params : data
+			type,
+			params : data,
+			currentRoute : { root, pathName, toController : namespace, toAction : action, response, isComponent : Boolean(components) }
 		};
-
-		if(components){
-			MasterAction._master.router.currentRoute = {
-				root : `${MasterAction._master.root}/components/${namespace}`,
-				toController : namespace,
-				toAction : action,
-				response : resp,
-				request: req
-			};
-		}else{
-			MasterAction._master.router.currentRoute = {
-				root : `${MasterAction._master.root}/${namespace}`,
-				toController : namespace,
-				toAction : action,
-				response : resp,
-				request: req
-			};
-		}
 
 		MasterAction._master.router._call(requestObj);
 	}

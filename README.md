@@ -4902,7 +4902,6 @@ curl -I https://yourdomain.com | grep -i strict
 - `router.resources(name)` - Register RESTful routes
 - `master.router.setup(options)` - Setup route namespace (internal)
 - `master.router.load(requestObject)` - Load and match routes (internal)
-- `master.router.currentRoute` - Current route info
 - `master.router.findMimeType(ext)` - Get MIME type for extension
 - `master.router.addMimeList(mimes)` - Add MIME type mappings
 

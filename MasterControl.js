@@ -952,7 +952,6 @@ class MasterControl {
             $that.request = new MasterRequest($that);
             $that.cors = new MasterCors($that);
             $that.socket = new MasterSocket($that);
-            $that.tempdata = new MasterTemp($that);
             $that.session = new MasterSessionSecurity($that);
             // v2.3.0: authentication & authorization (ASP.NET AddAuthentication/AddAuthorization)
             $that.auth = new AuthenticationService($that);
@@ -1711,6 +1710,7 @@ class MasterControl {
                 type: req.method.toLowerCase(),
                 params: {},
                 state: {},
+                temp: new MasterTemp(),
                 master: $that
             };
 
