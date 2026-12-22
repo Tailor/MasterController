@@ -1,5 +1,12 @@
 # MasterController Changelog
 
+## 2.13.1 — a character split over two chunks arrives whole
+
+- **JSON and plain text bodies keep every character.** The network can cut a body inside a
+  character of several bytes, such as an umlaut or an emoji. Each chunk was decoded by itself,
+  so the character arrived as `\uFFFD\uFFFD` and `_rawBody` was not what the sender had signed:
+  a webhook with an emoji in it could fail its signature check. Forms were always read right.
+
 ## 2.13.0 — security: one request can no longer see another's data
 
 **Upgrade.** `npm install mastercontroller@^2.13.0`. Every earlier version is affected.
