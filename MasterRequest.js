@@ -575,6 +575,8 @@ class MasterRequest{
    */
   fetchData(request, func) {
 
+    // A character of several bytes can be split over two chunks.
+    const decoder = new StringDecoder('utf-8');
     let body = '';
     let receivedBytes = 0;
     const maxBytes = 1 * 1024 * 1024; // 1MB limit
@@ -602,7 +604,7 @@ class MasterRequest{
             }
 
             // Append chunk to body
-            body += chunk.toString('utf8');
+            body += decoder.write(chunk);
         });
 
         request.on('end', () => {
@@ -610,7 +612,7 @@ class MasterRequest{
 
             try {
                 // Process the plain text data here
-                const responseData = body;
+                const responseData = body + decoder.end();
                 func(responseData);
               } catch (err) {
                 this._handleStreamError(
@@ -838,6 +840,9 @@ class MasterRequest{
    * });
    */
   jsonStream(request, func){
+      // A character of several bytes can be split over two chunks: decoded by itself, each half becomes "\uFFFD", and
+      // `_rawBody` is no longer what was sent and signed.
+      const decoder = new StringDecoder('utf-8');
       let buffer = '';
       let receivedBytes = 0;
       const maxBytes = this.options.maxJsonSize || 1 * 1024 * 1024; // 1MB limit
@@ -862,11 +867,12 @@ class MasterRequest{
               return;
           }
 
-          buffer += chunk;
+          buffer += decoder.write(chunk);
       });
 
       request.on('end', () => {
             if (errorOccurred) return;
+            buffer += decoder.end();
 
             // Handle empty body (GET requests, etc.)
             if (buffer.trim() === '') {
