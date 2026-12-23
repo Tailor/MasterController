@@ -4,11 +4,15 @@
  *  - a claims policy with `true` is met by a true claim only
  *  - a sign-in with isPersistent: false keeps its own lifetime when its cookie is renewed
  *  - requests that arrive together at the timed change of the session id all keep the session
+ *  - 2.15.0: a CSRF token survives the timed change of the session id, and not a regenerate()
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { boot, send } from './helpers.js';
+import SecurityEnforcement from '../security/SecurityEnforcement.js';
+import { pipelineCsrf } from '../security/SecurityMiddleware.js';
+import { RedisCSRFStore } from '../security/adapters/RedisCSRFStore.js';
 
 const REGENERATE_MS = 150;
 let client, port;
@@ -39,6 +43,17 @@ before(async () => {
         m.map.post('/session/name', (o) => { o.request.session.name = o.params.query.name; return { ok: true }; });
         m.map.get('/session/name', (o) => ({ name: o.request.session.name ?? null, id: o.request.session.userId ?? null }));
         m.map.post('/session/new-id', async (o) => { await m.session.regenerate(o.request, o.response); return { ok: true }; });
+        // The four ways to check a CSRF token
+        const kept = new Map();
+        const tokens = new RedisCSRFStore({ get: async (key) => kept.get(key) ?? null, setex: async (key, seconds, value) => { kept.set(key, value); } });
+        m.pipeline.map('/csrf/enforced', (branch) => branch.use(SecurityEnforcement.middleware(SecurityEnforcement.init({ httpsOnly: false }))));
+        m.pipeline.map('/csrf/pipeline', (branch) => branch.use(pipelineCsrf()));
+        m.pipeline.map('/csrf/redis', (branch) => branch.use(tokens.middleware()));
+        m.map.get('/csrf-token', function () { return { token: this.generateCSRFToken() }; });
+        m.map.get('/csrf-token/redis', async (o) => ({ token: await tokens.get(o.request.sessionId) }));
+        for (const path of ['/csrf/enforced', '/csrf/pipeline', '/csrf/redis']) m.map.post(path, () => ({ ok: true }));
+        m.map.post('/csrf/action', function () { return this.validateCSRF() ? { ok: true } : { status: 403 }; });
+
         m.map.post('/session/out', (o) => { m.session.destroy(o.request, o.response); return { ok: true }; });
     }));
 });
@@ -104,4 +119,32 @@ test('regenerate(), asked for by the app at a sign-in, leaves no use for the id 
     assert.notEqual(changed, old);
     assert.equal(JSON.parse((await send(port, { path: '/session/me', headers: { cookie: changed } })).text).id, 7);
     assert.equal(JSON.parse((await send(port, { path: '/session/me', headers: { cookie: old } })).text).id, null);
+});
+
+const CSRF_CHECKS = [['/csrf/enforced', '/csrf-token'], ['/csrf/pipeline', '/csrf-token'], ['/csrf/action', '/csrf-token'], ['/csrf/redis', '/csrf-token/redis']];
+
+test('a CSRF token from before the timed change of the session id works after it', async () => {
+    for (const [path, from] of CSRF_CHECKS) {
+        const shown = await send(port, { path: from });
+        const { token } = JSON.parse(shown.text);
+        const cookie = pair(cookieOf(shown, 'mc_session'));
+        await sleep(REGENERATE_MS + 50);
+        const changed = pair(cookieOf(await send(port, { path: '/session/me', headers: { cookie } }), 'mc_session'));
+        assert.notEqual(changed, cookie, 'the id has changed');
+        const write = (headers) => send(port, { method: 'POST', path, headers: { ...headers, 'x-csrf-token': token } });
+        const other = pair(cookieOf(await send(port, { path: '/session/me' }), 'mc_session'));
+        assert.equal((await write({ cookie: other })).status, 403, `${path}: not in another session`);
+        assert.equal((await write({ cookie: changed })).status, 200, path);
+        if (path !== '/csrf/redis') assert.equal((await write({ cookie: changed })).status, 403, `${path}: it works once`);
+    }
+});
+
+test('a CSRF token from before a sign-in does not work after it', async () => {
+    for (const [path, from] of CSRF_CHECKS) {
+        const shown = await send(port, { path: from });
+        const cookie = pair(cookieOf(shown, 'mc_session'));
+        const changed = pair(cookieOf(await send(port, { method: 'POST', path: '/session/new-id', headers: { cookie } }), 'mc_session'));
+        const answer = await send(port, { method: 'POST', path, headers: { cookie: changed, 'x-csrf-token': JSON.parse(shown.text).token } });
+        assert.equal(answer.status, 403, path);
+    }
 });

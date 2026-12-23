@@ -33,6 +33,16 @@ function __escapeLabelValue(value) {
     .replace(/\n/g, '\\n');
 }
 
+// HELP is one line of plain text: only \\ and \n are escapes in it.
+function __escapeHelp(text) {
+  return String(text).replace(/\\/g, '\\\\').replace(/\n/g, '\\n');
+}
+
+// One key for the same labels, whatever their order
+function __labelKey(labels) {
+  return JSON.stringify(Object.entries(labels).map(([name, value]) => [name, String(value)]).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
 // The status of a request whose client left before there was an answer (the number nginx uses)
 const CLIENT_CLOSED_REQUEST = 499;
 
@@ -301,7 +311,7 @@ class PrometheusExporter {
 
       if (this.promClient) {
         // Use prom-client to generate metrics
-        metricsText = await this.register.metrics();
+        metricsText = `${await this.register.metrics()}\n${this._generateCustomMetrics()}`;
       } else {
         // Simple implementation
         metricsText = this._generateSimpleMetrics();
@@ -408,32 +418,37 @@ class PrometheusExporter {
     lines.push(`process_cpu_system_microseconds ${cpuUsage.system}`);
     lines.push('');
 
-    // Custom metrics
+    return `${lines.join('\n')}\n${this._generateCustomMetrics()}`;
+  }
+
+  /**
+   * The text of the metrics of the app. They are not part of the prom-client registry.
+   */
+  _generateCustomMetrics() {
+    const lines = [];
     for (const [name, metric] of this.customMetrics) {
-      lines.push(`# HELP ${this.options.prefix}${name} ${metric.help || 'Custom metric'}`);
-      lines.push(`# TYPE ${this.options.prefix}${name} ${metric.type || 'gauge'}`);
+      const fullName = `${this.options.prefix}${name}`;
+      lines.push(`# HELP ${fullName} ${__escapeHelp(metric.help || 'Custom metric')}`);
+      lines.push(`# TYPE ${fullName} ${metric.type || 'gauge'}`);
 
       if (metric.labels) {
-        for (const [labelKey, value] of Object.entries(metric.labels)) {
-          const labelStr = Object.entries(labelKey)
-            .map(([k, v]) => `${k}="${v}"`)
-            .join(',');
-          lines.push(`${this.options.prefix}${name}{${labelStr}} ${value}`);
+        for (const [key, value] of Object.entries(metric.labels)) {
+          const labels = JSON.parse(key).map(([label, text]) => `${label}="${__escapeLabelValue(text)}"`);
+          lines.push(`${fullName}{${labels.join(',')}} ${value}`);
         }
       } else {
-        lines.push(`${this.options.prefix}${name} ${metric.value}`);
+        lines.push(`${fullName} ${metric.value}`);
       }
       lines.push('');
     }
-
     return lines.join('\n');
   }
 
   /**
-   * Register custom metric
+   * Register custom metric. `labels` ({ queue: 'mail' }) are the labels of this first value.
    */
   registerMetric(name, type, help, value, labels = null) {
-    this.customMetrics.set(name, { type, help, value, labels });
+    this.customMetrics.set(name, { type, help, value, labels: labels && { [__labelKey(labels)]: value } });
   }
 
   /**
@@ -446,7 +461,7 @@ class PrometheusExporter {
         if (!metric.labels) {
           metric.labels = {};
         }
-        metric.labels[JSON.stringify(labels)] = value;
+        metric.labels[__labelKey(labels)] = value;
       } else {
         metric.value = value;
       }
@@ -460,7 +475,7 @@ class PrometheusExporter {
     const metric = this.customMetrics.get(name);
     if (metric && metric.type === 'counter') {
       if (labels) {
-        const key = JSON.stringify(labels);
+        const key = __labelKey(labels);
         if (!metric.labels) {
           metric.labels = {};
         }

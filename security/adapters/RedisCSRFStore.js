@@ -33,6 +33,7 @@
 import crypto from 'node:crypto';
 import { logger } from '../../error/MasterErrorLogger.js';
 import { security, sentCsrfToken } from '../SecurityMiddleware.js';
+import { csrfOwnerOf } from '../SessionSecurity.js';
 
 class RedisCSRFStore {
   constructor(redisClient, options = {}) {
@@ -57,10 +58,10 @@ class RedisCSRFStore {
   }
 
   /**
-   * Generate Redis key for CSRF token
+   * Generate Redis key for CSRF token. It stays the same when the id of the session changes with time.
    */
   _getKey(sessionId) {
-    return `${this.options.prefix}${sessionId}`;
+    return `${this.options.prefix}${csrfOwnerOf(sessionId)}`;
   }
 
   /**
@@ -90,7 +91,7 @@ class RedisCSRFStore {
       await this.redis.setex(key, this.options.ttl, token);
 
       // Store token -> session mapping (for validation)
-      await this.redis.setex(tokenKey, this.options.ttl, sessionId);
+      await this.redis.setex(tokenKey, this.options.ttl, csrfOwnerOf(sessionId));
 
       logger.debug({
         code: 'MC_CSRF_TOKEN_CREATED',
@@ -164,7 +165,7 @@ class RedisCSRFStore {
       }
 
       // Verify token belongs to this session
-      if (storedSessionId !== sessionId) {
+      if (storedSessionId !== csrfOwnerOf(sessionId)) {
         logger.error({
           code: 'MC_CSRF_TOKEN_MISMATCH',
           message: 'CSRF token session mismatch - possible attack',

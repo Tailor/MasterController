@@ -244,8 +244,8 @@ import { sendErrorResponse } from 'mastercontroller/error/MasterBackendErrorHand
 sendErrorResponse(ctx.response, { code: 'MC_ERR_ROUTE_NOT_FOUND', message: 'No such shop' }, ctx.pathName, ctx.request);
 ```
 
-The code decides the status, see [Error codes](#error-codes). Without the fourth argument everybody gets HTML. Codes other than 404 and 405 get the title "Internal Server Error" even when the status is 401 or 403: for those answer with
-`ctx.response` yourself. `render404Page(path, suggestions)` and `render500Page(error, path)` return the HTML.
+The code decides the status, see [Error codes](#error-codes). Without the fourth argument everybody gets HTML. The page says the status and its name, such as "403 - Forbidden", and in development also
+the error. `render404Page(path, suggestions)` and `render500Page(error, path, status)` return the HTML; without a status it is the page for 500.
 
 **`MasterErrorMiddleware.js`**:
 

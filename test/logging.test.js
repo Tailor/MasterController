@@ -12,6 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { LoggerFactory, memoryProvider, consoleProvider, normalizeLevel } from '../MasterLogging.js';
 import { ConfigurationRoot } from '../MasterConfiguration.js';
 import masterSingleton, { MasterControl } from '../MasterControl.js';
+import { boot } from './helpers.js';
 
 test('levels, categories (longest prefix wins), templates, props/error, redaction, providers, enrichers', async () => {
     const cfg = new ConfigurationRoot().addInMemory({ Logging: { LogLevel: { Default: 'warn', 'Orders': 'debug', 'Orders.Payments': 'error' } } }).build();
@@ -104,4 +105,32 @@ export default class PingController {
     assert.ok(access, 'access log line'); assert.equal(access.scope.requestId, 'req-abc-123');
     r = await fetch(base + '/ping'); assert.match(r.headers.get('x-request-id'), /^[0-9a-f-]{36}$/, 'generated uuid');
     const svcLog = master.createLogger('Billing'); svcLog.info('outside request'); assert.equal(mem.entries.at(-1).scope, undefined);
+});
+
+test('2.15.0: getRequestId() of controllers is the id of the answer and the log', async (t) => {
+    const ask = async (requestLogging) => {
+        const app = await boot((m) => {
+            m.requestLogging = requestLogging;
+            m.map.get('/id', function () { return { id: this.getRequestId(), again: this.getRequestId() }; });
+        });
+        t.after(() => app.client.close());
+        return app;
+    };
+    const idOf = async (client, sent) => {
+        const answer = await client.get('/id', { headers: sent ? { 'x-request-id': sent } : {} });
+        const { id, again } = answer.json();
+        assert.equal(id, again);
+        return [id, answer.header('x-request-id')];
+    };
+    const { client } = await ask(true);
+    assert.deepEqual(await idOf(client, 'req-abc-123'), ['req-abc-123', 'req-abc-123']);
+    const [own, answered] = await idOf(client);
+    assert.equal(own, answered);
+    assert.doesNotMatch((await idOf(client, 'not <an> id'))[0], /</);
+
+    // Without the log of requests the header still counts, by the same rule
+    const { client: quiet } = await ask(false);
+    assert.equal((await idOf(quiet, 'req-abc-123'))[0], 'req-abc-123');
+    assert.match((await idOf(quiet))[0], /^req_/);
+    assert.match((await idOf(quiet, 'not <an> id'))[0], /^req_/);
 });

@@ -7,9 +7,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { ConfigurationRoot, OptionsManager, hostEnvironment } from '../MasterConfiguration.js';
 import { validate } from '../security/MasterModelBinding.js';
 import { MasterControl } from '../MasterControl.js';
+import { logged } from './helpers.js';
 
 function makeRoot() {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-config-'));
@@ -106,4 +108,61 @@ test('hostEnvironment + MasterControl integration: master.configuration / master
     // custom sources replace the defaults
     m2.buildConfiguration({ sources: (c) => c.addInMemory({ Only: { me: 1 } }) });
     assert.equal(m2.configuration.get('Only:me'), 1); assert.equal(m2.configuration.get('Smtp:port'), undefined);
+});
+
+test('2.15.0: a file that breaks during a reload keeps its last good values', () => {
+    const root = makeRoot();
+    const file = path.join(root, 'config', 'appsettings.json');
+    const cfg = new ConfigurationRoot({ root, environment: 'staging', argv: [] }).addDefaults().build();
+    const told = () => logged.splice(0).filter((entry) => entry.code === 'MC_CONFIG_SOURCE_FAILED').map((entry) => entry.message);
+    told();
+
+    fs.writeFileSync(file, '{ "Smtp": { "host": "half wri');
+    cfg.reload();
+    assert.equal(cfg.get('Smtp:host'), 'base');
+    assert.equal(cfg.get('Smtp:port'), 2525, 'the other files count as before');
+    assert.match(told().join(), /appsettings\.json is not valid JSON.*last good values stay/);
+
+    // An editor may empty the file before it writes it again
+    fs.writeFileSync(file, '');
+    cfg.reload();
+    assert.equal(cfg.get('Smtp:host'), 'base');
+    assert.match(told().join(), /appsettings\.json is empty.*last good values stay/);
+
+    // set() reads the files again as well
+    cfg.set('Smtp:from', 'someone@x');
+    assert.deepEqual([cfg.get('Smtp:host'), cfg.get('Smtp:from')], ['base', 'someone@x']);
+    told();
+
+    fs.writeFileSync(file, JSON.stringify({ Smtp: { host: 'repaired' } }));
+    cfg.reload();
+    assert.deepEqual([cfg.get('Smtp:host'), cfg.get('Feature:flags')], ['repaired', undefined]);
+    fs.writeFileSync(file, '{}');
+    cfg.reload();
+    assert.equal(cfg.get('Smtp:host'), undefined, 'values that are taken out are gone');
+    assert.deepEqual(told(), []);
+});
+
+test('2.15.0: a file that is broken at the start has no values to keep', () => {
+    const root = makeRoot();
+    fs.writeFileSync(path.join(root, 'config', 'appsettings.json'), '{ nope');
+    logged.length = 0;
+    const cfg = new ConfigurationRoot({ root, environment: 'staging', argv: [] }).addDefaults().build();
+    assert.deepEqual([cfg.get('Smtp:host'), cfg.get('Smtp:port')], [undefined, 2525]);
+    assert.match(logged.find((entry) => entry.code === 'MC_CONFIG_SOURCE_FAILED').message, /None of its values are used/);
+    fs.writeFileSync(path.join(root, 'config', 'appsettings.json'), '');
+    assert.equal(new ConfigurationRoot({ root, environment: 'staging', argv: [] }).addDefaults().build().get('Smtp:host'), undefined, 'an empty file is one without values');
+});
+
+test('2.15.0: a required file that breaks while the app runs leaves everything as it was, and the log says so', async (t) => {
+    const root = makeRoot();
+    const file = path.join(root, 'config', 'appsettings.json');
+    const cfg = new ConfigurationRoot({ root, environment: 'staging', argv: [] }).addJsonFile(file, { optional: false, reloadOnChange: true }).build();
+    t.after(() => cfg.close());
+    logged.length = 0;
+    const line = () => logged.find((entry) => entry.code === 'MC_CONFIG_SOURCE_FAILED');
+    // Watching begins a moment after build(): write until it is seen
+    for (let i = 0; i < 100 && !line(); i++) { fs.writeFileSync(file, '{ nope'); await sleep(50); }
+    assert.match(line()?.message ?? 'nothing was logged', /not valid JSON.*last good configuration stays/);
+    assert.equal(cfg.get('Smtp:host'), 'base');
 });

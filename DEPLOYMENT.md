@@ -53,7 +53,7 @@ master.useHealthChecks({
 master.timeout.init({ globalTimeout: 30_000 });
 master.pipeline.use(master.timeout.middleware());
 
-master.session.init({ secure: master.environmentType === 'production', sameSite: 'lax', regenerateInterval: Infinity });
+master.session.init({ secure: master.environmentType === 'production', sameSite: 'lax' });
 master.pipeline.use(SecurityEnforcement.middleware(SecurityEnforcement.init({ sanitizeInputs: false })));
 
 

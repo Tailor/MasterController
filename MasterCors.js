@@ -1,6 +1,7 @@
 // version 0.0.3 - robust origin handling (all envs), creds-safe reflection, function origins, extended Vary
 
 import { logger } from './error/MasterErrorLogger.js';
+import { appendVary } from './MasterCaching.js';
 
 // HTTP Status Code Constants
 const HTTP_STATUS = {
@@ -85,7 +86,7 @@ class MasterCors{
 			run.request = params.request;
 			// Always signal that response may vary by Origin and requested headers/method
 			try {
-				run.response.setHeader('Vary', 'Origin, Access-Control-Request-Headers, Access-Control-Request-Method');
+				appendVary(run.response, 'Origin', 'Access-Control-Request-Headers', 'Access-Control-Request-Method');
 			} catch(error) {
 				logger.warn({
 					code: 'MC_CORS_VARY_HEADER_FAILED',

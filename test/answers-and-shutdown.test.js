@@ -8,6 +8,7 @@
  *  - stop() cuts answers that do not end, and waiting jobs of the queue are rejected
  *  - an HTTPS server offers HTTP/1.1, which is what it speaks
  *  - an error whose text says "not found" is not reported as a missing controller
+ *  - 2.15.0: the HTML error page has the status of the answer, and getStats() the limit that is set
  */
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,6 +24,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { boot, addController, send, logged } from './helpers.js';
 import { MasterControl, BackgroundTaskQueue } from '../MasterControl.js';
 import { PrometheusExporter } from '../monitoring/PrometheusExporter.js';
+import { sendErrorResponse } from '../error/MasterBackendErrorHandler.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-answers-'));
 const uploads = path.join(root, 'uploads');
@@ -60,7 +62,7 @@ const upload = (files, fields = {}) => {
         ...files.map((text, i) => `--${boundary}\r\nContent-Disposition: form-data; name="file${i}"; filename="f${i}.txt"\r\nContent-Type: text/plain\r\n\r\n${text}\r\n`),
         `--${boundary}--\r\n`,
     ];
-    return send(port, { method: 'POST', path: '/save', body: parts.join(''), headers: { 'content-type': `multipart/form-data; boundary=${boundary}` } });
+    return send(port, { method: 'POST', path: '/save', body: parts.join(''), headers: { 'content-type': `multipart/form-data; boundary=${boundary}`, connection: 'keep-alive' } });
 };
 /** Files are removed after the answer: wait for it, not longer than two seconds. */
 const filesLeft = async () => {
@@ -75,7 +77,7 @@ test('a body over its limit is answered with 413 and the action does not run', a
         ['text/plain', 'x'.repeat(500_000)],
         ['text/html', 'x'.repeat(500_000)],
     ]) {
-        const answer = await send(port, { method: 'POST', path: '/save', body, headers: { 'content-type': type } });
+        const answer = await send(port, { method: 'POST', path: '/save', body, headers: { 'content-type': type, connection: 'keep-alive' } });
         assert.equal(answer.status, 413, type);
         const problem = JSON.parse(answer.text);
         assert.deepEqual([problem.status, problem.code], [413, 'MC_REQ_BODY_TOO_LARGE']);
@@ -136,6 +138,37 @@ test('with too many active requests the action of the next one does not run', as
         held.pop()();
         assert.equal((await first).status, 200);
     } finally { delete master.timeout._maxActiveRequests; for (const go of held.splice(0)) go(); }
+});
+
+test('getStats() shows the limit that setMaxActiveRequests() has set', async () => {
+    assert.equal(master.timeout.getStats().maxActiveRequests, 10000);
+    master.timeout.setMaxActiveRequests(500);
+    try { assert.equal(master.timeout.getStats().maxActiveRequests, 500); }
+    finally { master.timeout.setMaxActiveRequests(10000); }
+});
+
+test('the HTML error page has the status of the answer', () => {
+    const codes = ['MC_ERR_UNAUTHORIZED', 'MC_ERR_FORBIDDEN', 'MC_ERR_METHOD_NOT_ALLOWED', 'MC_ERR_VALIDATION', 'MC_ERR_DATABASE'];
+    const page = (code) => {
+        let status, html;
+        sendErrorResponse({ writeHead: (sent) => { status = sent; }, end: (text) => { html = text; } }, { code, message: 'secret text' }, '/orders/7');
+        return { status, title: html.match(/<title>(.*)<\/title>/)[1], heading: html.match(/<h1>(.*)<\/h1>/)[1], html };
+    };
+    const pages = codes.map(page);
+    assert.deepEqual(pages.map(({ status, title }) => [status, title]), [
+        [401, '401 - Unauthorized'], [403, '403 - Forbidden'], [405, '405 - Method Not Allowed'], [422, '422 - Unprocessable Entity'], [500, '500 - Server Error'],
+    ]);
+    assert.deepEqual(pages.map(({ heading }) => heading), ['Unauthorized', 'Forbidden', 'Method Not Allowed', 'Unprocessable Entity', 'Something went wrong']);
+    // "On our end" is true for a failure of the server only
+    assert.deepEqual(pages.map(({ html }) => /on our end/.test(html)), [false, false, false, false, true]);
+    assert.ok(pages.every(({ html }) => !html.includes('secret text')));
+
+    // The page of development, in a process of its own: the variable is read when the module is loaded
+    const script = `import { render500Page } from ${JSON.stringify(new URL('../error/MasterBackendErrorHandler.js', import.meta.url).href)};
+        const heading = (...args) => render500Page(new Error('why'), '/orders/7', ...args).match(/<h1>(.*)<\\/h1>/)[1];
+        console.log(heading(403) + '|' + heading());`;
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, NODE_ENV: 'development', master: 'development' }, encoding: 'utf8' });
+    assert.match(out, /403 - Forbidden\|.*500 - Server Error/);
 });
 
 test('the metrics have the status and the time of the answer', async () => {

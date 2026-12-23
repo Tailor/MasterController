@@ -225,12 +225,17 @@ export class Logger {
     child(suffix) { return this._factory.createLogger(`${this.category}.${suffix}`); }
 }
 
+/** The id a client sent with its request, when it is one that may go into headers and logs. */
+export function acceptedRequestId(value) {
+    return typeof value === 'string' && /^[\w.-]{1,128}$/.test(value) ? value : null;
+}
+
 /** Pipeline middleware: run each request in a logging scope with a correlation id (X-Request-Id honored / generated). */
 export function requestLoggingScope(factory, { header = 'x-request-id', logRequests = true, category = 'Request' } = {}) {
     const logger = factory.createLogger(category);
     return async function requestScopeMiddleware(ctx, next) {
         const incoming = ctx.request && ctx.request.headers && ctx.request.headers[header];
-        const requestId = (typeof incoming === 'string' && /^[\w.-]{1,128}$/.test(incoming)) ? incoming : crypto.randomUUID();
+        const requestId = acceptedRequestId(incoming) || crypto.randomUUID();
         ctx.requestId = requestId;
         try { if (ctx.response && !ctx.response.headersSent) ctx.response.setHeader('X-Request-Id', requestId); } catch (_) { /* ignore */ }
         const started = Date.now();

@@ -102,11 +102,14 @@ export class DistributedCache {
 
 const DEFAULT_COMPRESSIBLE = /^(text\/|application\/(json|problem\+json|javascript|xml|x-javascript|ld\+json|manifest\+json|wasm|graphql)|image\/svg\+xml|font\/(ttf|otf)|application\/vnd\.api\+json)/i;
 
-function appendVary(res, value) {
-    const cur = res.getHeader('Vary');
-    if (!cur) { res.setHeader('Vary', value); return; }
-    const list = String(cur).split(',').map(s => s.trim().toLowerCase());
-    if (!list.includes(value.toLowerCase())) res.setHeader('Vary', `${cur}, ${value}`);
+/** Add names to the Vary header of an answer; the ones that are there already stay, and are not repeated. */
+export function appendVary(res, ...names) {
+    const list = [].concat(res.getHeader('Vary') ?? []).join(',').split(',').map(s => s.trim()).filter(Boolean);
+    if (list.includes('*')) return;   // varies by everything
+    for (const name of names) {
+        if (!list.some(had => had.toLowerCase() === name.toLowerCase())) list.push(name);
+    }
+    res.setHeader('Vary', list.join(', '));
 }
 
 /**

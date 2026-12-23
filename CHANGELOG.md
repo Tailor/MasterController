@@ -1,5 +1,40 @@
 # MasterController Changelog
 
+## 2.15.0 — small things as described
+
+**Upgrade.** `npm install mastercontroller@^2.15.0`. Eleven smaller repairs. Each has a test that
+fails on 2.14.0. Most apps have nothing to change.
+
+### What an app may have to change
+
+- **An app does not start when a file of `discoverMiddleware()` exports no middleware.** The error
+  names the file. Move helper files to another folder.
+- **An action does not run when its client left before the body was complete.** Remove a check for
+  `formData.error === 'Request aborted'`; it is not reached any more. `master.request.getRequestParam()`,
+  called by hand, rejects with the code `MC_REQ_ABORTED`.
+- **`regenerateInterval: Infinity` is not needed for CSRF tokens any more.** You may remove it.
+
+### Repairs
+
+- **CSRF.** A token that was given out before the timed change of the session id works after it, with
+  `SecurityEnforcement`, `pipelineCsrf()`, `this.validateCSRF()` and the `RedisCSRFStore`. A token from
+  before `master.session.regenerate()` is still refused.
+- **CORS.** A body that is refused is answered with the headers of `master.cors`, so that a page on
+  another address can read the answer. `master.cors` and `pipelineCors()` add to a `Vary` header that is
+  there already, where they replaced it.
+- **`Content-Type`.** One that cannot be read is answered with `400` and not with `500`. A body in
+  chunks without a `Content-Type` is left alone, like one with a `Content-Length`.
+- **Clients that leave.** The log has one line with the level `WARN` for them, also for uploads, and
+  `useError()` handlers are not called.
+- **Configuration.** A file that breaks or is emptied while the app runs keeps its last good values,
+  and the log says so. With `optional: false` the whole configuration stays, and that is logged too.
+- **`this.getRequestId()`** is the id in the `X-Request-Id` header of the answer and in the log.
+- **Error pages** of 401, 403, 405 and the others say their own status and not 500.
+  `render500Page(error, path, status)` takes it as well.
+- **`master.timeout.getStats().maxActiveRequests`** is the limit that is set.
+- **Metrics.** Those of `registerMetric()` are in the answer with `prom-client` as well, and their labels
+  are written as Prometheus reads them.
+
 ## 2.14.0 — what protects something protects it
 
 **Upgrade.** `npm install mastercontroller@^2.14.0`. This release repairs parts that did not do what

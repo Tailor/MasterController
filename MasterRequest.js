@@ -10,6 +10,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
 import { logger } from './error/MasterErrorLogger.js';
+import { acceptedRequestId } from './MasterLogging.js';
 
 // Content Type Constants
 const CONTENT_TYPES = {
@@ -32,12 +33,20 @@ const SIZE_LIMITS = {
     MAX_TEXT_SIZE: 1 * 1024 * 1024          // 1MB for text
 };
 
+// The status of a request whose client left before there was an answer (the number nginx uses)
+const CLIENT_CLOSED_REQUEST = 499;
+
 // A refused body is read to its end and thrown away, so that the client can read the answer; not longer than this
 const DRAIN_TIMEOUT_MS = 30000;
 
+// Why a body was not read to its end: the second argument of the callbacks of the body readers
+const TOO_LARGE = 'too large';
+const BROKEN_OFF = 'broken off';
+
 /**
- * A request that is refused before it reaches an action: a body over its limit, an upload that
- * cannot be read. `status` is the HTTP status of the answer.
+ * A request that ends before it reaches an action: a body over its limit, an upload or a
+ * Content-Type that cannot be read. `status` is the HTTP status of the answer. With the code
+ * `MC_REQ_ABORTED` the client left before its body was complete: there is nobody to answer.
  */
 class RequestError extends Error {
     constructor(status, code, message) {
@@ -259,10 +268,14 @@ class MasterRequest{
                 return;
             }
 
-            // Every body reader ends here: with the body, or with a body over its limit
-            const answered = (onBody) => (data, tooLarge) => {
-                if (tooLarge) {
+            // Every body reader ends here: with the body, or with the reason why there is none
+            const answered = (onBody) => (data, reason) => {
+                if (reason === TOO_LARGE) {
                     reject(new RequestError(413, 'MC_REQ_BODY_TOO_LARGE', `${data.error} (at most ${data.maxSize} bytes)`));
+                    return;
+                }
+                if (reason === BROKEN_OFF) {
+                    reject(new RequestError(CLIENT_CLOSED_REQUEST, 'MC_REQ_ABORTED', 'The request ended before its body was complete'));
                     return;
                 }
                 onBody(data);
@@ -277,8 +290,22 @@ class MasterRequest{
 
             const querydata = typeof requrl === 'string' ? parseRequestUrl(requrl) : requrl;
             parsed.query = querydata.query;
-            if(request.headers['content-type'] || request.headers['transfer-encoding'] ){
-                    const contentType = contentTypeManager.parse(request);
+            // A body without a Content-Type is left alone, however its length is given
+            if(request.headers['content-type']){
+                    let contentType;
+                    try {
+                        contentType = contentTypeManager.parse(request);
+                    } catch (error) {
+                        logger.warn({
+                            code: 'MC_REQ_CONTENT_TYPE_INVALID',
+                            message: 'Content-Type header is not valid',
+                            requestId: $that.getRequestId(httpRequest),
+                            error: error.message
+                        });
+                        drain(request);
+                        reject(new RequestError(400, 'MC_REQ_REFUSED', 'Content-Type header is not valid'));
+                        return;
+                    }
                     switch(contentType.type){
                         case CONTENT_TYPES.FORM_URLENCODED:
                             $that.urlEncodeStream(request, answered((data) => { parsed.formData = data; }));
@@ -388,6 +415,7 @@ class MasterRequest{
 
                                 form.on('aborted', function() {
                                     // CRITICAL: Handle client abort (connection closed)
+                                    if (uploadAborted) return;
                                     uploadAborted = true;
                                     logger.warn({
                                         code: 'MC_REQ_UPLOAD_ABORTED',
@@ -396,7 +424,7 @@ class MasterRequest{
                                     });
 
                                     discardUploads();
-                                    reject(new Error('File upload aborted by client'));
+                                    reject(new RequestError(CLIENT_CLOSED_REQUEST, 'MC_REQ_ABORTED', 'The request ended before its upload was complete'));
                                 });
 
                                 form.on('end', function() {
@@ -523,8 +551,8 @@ class MasterRequest{
   /**
    * Get or generate request ID for tracing
    *
-   * Checks for x-request-id header first, then generates a unique ID.
-   * Used for correlating logs and tracking requests through the system.
+   * Checks for x-request-id header first (1 to 128 letters, digits, `.`, `_` and `-`), then
+   * generates a unique ID. Used for correlating logs and tracking requests through the system.
    *
    * @param {Request} request - HTTP request the id is for
    * @returns {string} Unique request identifier
@@ -535,7 +563,7 @@ class MasterRequest{
   getRequestId(request) {
       let id = MasterRequest.#requestIds.get(request);
       if (!id) {
-          id = request?.headers?.['x-request-id'] || `req_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+          id = acceptedRequestId(request?.headers?.['x-request-id']) || `req_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
           if (request) MasterRequest.#requestIds.set(request, id);
       }
       return id;
@@ -553,11 +581,11 @@ class MasterRequest{
    * @param {string} message - Human-readable error message
    * @param {Function} callback - Callback function to invoke with error
    * @param {Object} details - Additional error details
-   * @param {boolean} [tooLarge] - The body is over its limit: read the rest and drop it
+   * @param {string} [reason] - TOO_LARGE: over its limit, read the rest and drop it; BROKEN_OFF: the rest never came
    * @returns {void}
    */
-  _handleStreamError(request, code, message, callback, details = {}, tooLarge = false) {
-      if (tooLarge) drain(request);
+  _handleStreamError(request, code, message, callback, details = {}, reason) {
+      if (reason === TOO_LARGE) drain(request);
       logger.error({
           code,
           message,
@@ -568,7 +596,7 @@ class MasterRequest{
       callback({
           error: message,
           ...details
-      }, tooLarge);
+      }, reason);
   }
 
   /**
@@ -617,7 +645,7 @@ class MasterRequest{
                   'Payload too large',
                   func,
                   { receivedBytes, maxBytes, maxSize: maxBytes },
-                  true
+                  TOO_LARGE
               );
               return;
             }
@@ -653,7 +681,8 @@ class MasterRequest{
                 'MC_REQ_STREAM_ERROR',
                 'Stream error in fetchData',
                 func,
-                { error: err.message }
+                { error: err.message },
+                BROKEN_OFF
             );
         });
 
@@ -665,7 +694,7 @@ class MasterRequest{
                 message: 'Request aborted in fetchData',
                 requestId: this.getRequestId(request)
             });
-            func({ error: 'Request aborted' });
+            func({ error: 'Request aborted' }, BROKEN_OFF);
         });
 
     } catch (error) {
@@ -774,7 +803,7 @@ class MasterRequest{
                   'Payload too large',
                   func,
                   { receivedBytes, maxBytes, maxSize: maxBytes },
-                  true
+                  TOO_LARGE
               );
               return;
           }
@@ -813,7 +842,8 @@ class MasterRequest{
               'MC_REQ_STREAM_ERROR',
               'Stream error in urlEncodeStream',
               func,
-              { error: err.message }
+              { error: err.message },
+              BROKEN_OFF
           );
       });
 
@@ -825,7 +855,7 @@ class MasterRequest{
               message: 'Request aborted in urlEncodeStream',
               requestId: this.getRequestId(request)
           });
-          func({ error: 'Request aborted' });
+          func({ error: 'Request aborted' }, BROKEN_OFF);
       });
 
   }
@@ -882,7 +912,7 @@ class MasterRequest{
                   'JSON payload too large',
                   func,
                   { receivedBytes, maxBytes, maxSize: maxBytes },
-                  true
+                  TOO_LARGE
               );
               return;
           }
@@ -927,7 +957,8 @@ class MasterRequest{
               'MC_REQ_STREAM_ERROR',
               'Stream error in jsonStream',
               func,
-              { error: err.message }
+              { error: err.message },
+              BROKEN_OFF
           );
       });
 
@@ -939,7 +970,7 @@ class MasterRequest{
               message: 'Request aborted in jsonStream',
               requestId: this.getRequestId(request)
           });
-          func({ error: 'Request aborted' });
+          func({ error: 'Request aborted' }, BROKEN_OFF);
       });
 
   }
@@ -988,7 +1019,7 @@ class MasterRequest{
                   'Text payload too large',
                   func,
                   { receivedBytes, maxBytes, maxSize: maxBytes },
-                  true
+                  TOO_LARGE
               );
               return;
           }
@@ -1010,7 +1041,8 @@ class MasterRequest{
               'MC_REQ_STREAM_ERROR',
               'Stream error in textStream',
               func,
-              { error: err.message }
+              { error: err.message },
+              BROKEN_OFF
           );
       });
 
@@ -1022,7 +1054,7 @@ class MasterRequest{
               message: 'Request aborted in textStream',
               requestId: this.getRequestId(request)
           });
-          func({ error: 'Request aborted' });
+          func({ error: 'Request aborted' }, BROKEN_OFF);
       });
 
   }

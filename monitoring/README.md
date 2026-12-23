@@ -130,7 +130,17 @@ master.pipeline.use(exporter.middleware());      // serves /_metrics
 ```
 
 It counts a request when its answer has been sent, with the status and the time of the answer. A client that left before there was an answer counts as `499`. Add it as the first middleware, or it does not see what an earlier one answers.
-Metrics of your own that you add with `registerMetric()` are missing as soon as `prom-client` is used, and unreadable when they have labels: use the example above for those.
+
+Counters and gauges of your own, with or without `prom-client`:
+
+```javascript
+exporter.registerMetric('orders_total', 'counter', 'Orders', 0);        // name, type, help, first value
+exporter.incrementCounter('orders_total', { payment: 'card' });         // labels are optional
+exporter.registerMetric('queue_length', 'gauge', 'Jobs that wait', 0);
+exporter.updateMetric('queue_length', 12);
+```
+
+They are written with the `prefix`: `mastercontroller_orders_total{payment="card"} 1`. Once a metric has a value with labels, the one without is not written. For a histogram use `prom-client` as above.
 
 Options: `endpoint` (`'/_metrics'`), `prefix` (`'mastercontroller_'`), `collectDefaultMetrics` (`true`), `metricsMax` (5000 combinations), `authorize` (as in [Health checks](#health-checks)).
 
