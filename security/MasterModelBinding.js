@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import toolClass from '../MasterTools.js';
+import { callFramework } from '../MasterControllerMethods.js';
 
 const tools = new toolClass();
 
@@ -310,12 +311,12 @@ export class MasterResults {
     /** Any status with optional JSON body. */ statusCode(code, body) { this._sendJson(code, body === undefined ? null : body); }
     /** RFC 7807 */ problem(problem = {}) { return writeProblem(this._res(), problem, { request: this._req() }); }
     validationProblem(errors, opts = {}) { return writeValidationProblem(this._res(), errors instanceof ModelState ? errors.errors : errors, { request: this._req(), ...opts }); }
-    badRequest(detail, extra) { return this.problem({ status: 400, detail: typeof detail === 'string' ? detail : undefined, ...(typeof detail === 'object' ? detail : {}), ...(extra || {}) }); }
-    unauthorized(detail) { return this.problem({ status: 401, detail }); }
-    forbidden(detail) { return this.problem({ status: 403, detail }); }
-    notFound(detail) { return this.problem({ status: 404, detail }); }
-    conflict(detail) { return this.problem({ status: 409, detail }); }
-    unprocessable(errorsOrDetail) { return typeof errorsOrDetail === 'object' ? this.validationProblem(errorsOrDetail, { status: 422 }) : this.problem({ status: 422, detail: errorsOrDetail }); }
+    badRequest(detail, extra) { return callFramework(this, 'problem', { status: 400, detail: typeof detail === 'string' ? detail : undefined, ...(typeof detail === 'object' ? detail : {}), ...(extra || {}) }); }
+    unauthorized(detail) { return callFramework(this, 'problem', { status: 401, detail }); }
+    forbidden(detail) { return callFramework(this, 'problem', { status: 403, detail }); }
+    notFound(detail) { return callFramework(this, 'problem', { status: 404, detail }); }
+    conflict(detail) { return callFramework(this, 'problem', { status: 409, detail }); }
+    unprocessable(errorsOrDetail) { return typeof errorsOrDetail === 'object' ? callFramework(this, 'validationProblem', errorsOrDetail, { status: 422 }) : callFramework(this, 'problem', { status: 422, detail: errorsOrDetail }); }
     /**
      * File result (ASP.NET File()): a Buffer/string body or a path to stream.
      * @param {Buffer|string} source Buffer/string content, or an absolute file path when opts.path is true or the string exists on disk
@@ -328,8 +329,8 @@ export class MasterResults {
         const isPath = typeof source === 'string' && (opts.path === true || (path.isAbsolute(source) && fs.existsSync(source)));
         if (isPath) {
             let stat;
-            try { stat = fs.statSync(source); } catch (_) { return this.notFound('File not found'); }
-            if (!stat.isFile()) return this.notFound('File not found');
+            try { stat = fs.statSync(source); } catch (_) { return callFramework(this, 'notFound', 'File not found'); }
+            if (!stat.isFile()) return callFramework(this, 'notFound', 'File not found');
             const type = opts.contentType || tools._getMimeTypeFromPath(source) || 'application/octet-stream';
             const headers = { 'Content-Type': type, 'Content-Length': stat.size };
             if (opts.fileName || !opts.inline) headers['Content-Disposition'] = disposition(opts.fileName || path.basename(source));
@@ -354,7 +355,7 @@ export class MasterResults {
         const result = await bindRequest(this.__requestObject, spec, opts);
         this.model = result.value;
         this.modelState = result.modelState;
-        if (!result.valid && opts.autoValidate !== false) { this.validationProblem(result.errors); return null; }
+        if (!result.valid && opts.autoValidate !== false) { callFramework(this, 'validationProblem', result.errors); return null; }
         return result.value;
     }
     /** Validate an arbitrary object: -> { valid, value, errors } (no response written). */

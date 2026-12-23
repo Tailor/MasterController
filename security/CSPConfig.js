@@ -63,6 +63,12 @@ const PRODUCTION_CDN_CSP = {
   'upgrade-insecure-requests': []
 };
 
+const PRESETS = {
+  development: DEVELOPMENT_CSP,
+  production: PRODUCTION_CSP,
+  'production-cdn': PRODUCTION_CDN_CSP
+};
+
 // The nonce of the request being served. A field on CSPConfig would be shared by every request.
 const requestNonce = new AsyncLocalStorage();
 
@@ -74,20 +80,18 @@ class CSPConfig {
     this.useNonce = options.useNonce || false;
     this.useHash = options.useHash || false;
 
-    // Start with preset based on environment
-    const env = process.env.NODE_ENV || 'development';
-    let preset;
-
-    if (options.preset === 'production-cdn') {
-      preset = PRODUCTION_CDN_CSP;
-    } else if (env === 'production') {
-      preset = PRODUCTION_CSP;
-    } else {
-      preset = DEVELOPMENT_CSP;
+    // The preset that was asked for, otherwise the one of the environment
+    const name = options.preset || (process.env.NODE_ENV === 'production' ? 'production' : 'development');
+    const preset = PRESETS[name];
+    if (!preset) {
+      throw new Error(`CSPConfig: there is no preset '${name}' (${Object.keys(PRESETS).join(', ')})`);
     }
 
-    // Merge custom directives with preset
-    this.directives = { ...preset, ...options.directives };
+    // Merge custom directives with preset. Lists are copied: addSource() on this object must not change the preset.
+    this.directives = {};
+    for (const [directive, sources] of Object.entries({ ...preset, ...options.directives })) {
+      this.directives[directive] = Array.isArray(sources) ? [...sources] : sources;
+    }
   }
 
   /**

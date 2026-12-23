@@ -407,8 +407,11 @@ export class AuthenticationService {
             const now = Date.now();
             if (typeof data.exp === 'number' && now > data.exp) throw new JwtError('expired', 'auth cookie: expired');
             const principal = new ClaimsPrincipal(data.c || [], { authenticationType: scheme.name });
-            if (scheme.slidingExpiration && typeof data.exp === 'number' && (data.exp - now) < scheme.maxAgeMs / 2) {
-                this._writeCookie(scheme, requestObject, principal);   // renew (ASP.NET SlidingExpiration)
+            // Renew for the time this sign-in was given, not for the longest time of the scheme:
+            // isPersistent: false and maxAgeMs of signIn() stay what they were (ASP.NET SlidingExpiration)
+            const lifetime = typeof data.iat === 'number' ? data.exp - data.iat : scheme.maxAgeMs;
+            if (scheme.slidingExpiration && typeof data.exp === 'number' && (data.exp - now) < lifetime / 2) {
+                this._writeCookie(scheme, requestObject, principal, { maxAgeMs: lifetime });
             }
             return principal;
         }
@@ -572,7 +575,10 @@ export class AuthenticationService {
         if (req.roles && req.roles.length && !req.roles.some(r => user.isInRole(r))) return false;
         if (req.claims) {
             for (const [type, want] of Object.entries(req.claims)) {
-                const ok = want === undefined || want === true ? user.hasClaim(type) : [].concat(want).some(v => user.hasClaim(type, v));
+                // `true` asks for a claim that holds: { email_verified: true } is not met by the value false
+                const ok = want === undefined || want === true
+                    ? user.findAll(type).some(v => String(v).toLowerCase() !== 'false')
+                    : [].concat(want).some(v => user.hasClaim(type, v));
                 if (!ok) return false;
             }
         }

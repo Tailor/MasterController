@@ -2,16 +2,15 @@
  * RedisRateLimiter - Distributed rate limiting for horizontal scaling
  * Version: 1.0.0
  *
- * Implements rate limiting across multiple MasterController instances using Redis.
- * Essential for Fortune 500 load-balanced deployments to prevent API abuse.
+ * One count for several MasterController processes, kept in Redis.
  *
  * Installation:
  *   npm install ioredis --save
  *
  * Usage:
  *
- *   const Redis = require('ioredis');
- *   const { RedisRateLimiter } = require('./security/adapters/RedisRateLimiter');
+ *   import Redis from 'ioredis';
+ *   import { RedisRateLimiter } from 'mastercontroller/security/adapters/RedisRateLimiter.js';
  *
  *   const redis = new Redis({ host: 'localhost', port: 6379 });
  *
@@ -22,7 +21,10 @@
  *   });
  *
  *   // In MasterPipeline middleware:
- *   const allowed = await rateLimiter.consume(ctx.request.connection.remoteAddress);
+ *   master.pipeline.use(rateLimiter.middleware());
+ *
+ *   // Or by hand:
+ *   const { allowed } = await rateLimiter.consume(master.getClientIp(ctx.request));
  *   if (!allowed) {
  *     ctx.response.statusCode = 429;
  *     ctx.response.end('Too Many Requests');
@@ -30,7 +32,7 @@
  *   }
  *
  * Features:
- * - Token bucket algorithm with Redis
+ * - A counter per window (`points` in `duration` seconds)
  * - Distributed rate limiting across instances
  * - Per-IP, per-user, or custom key limiting
  * - Automatic cleanup of expired keys
@@ -38,6 +40,7 @@
  */
 
 import { logger } from '../../error/MasterErrorLogger.js';
+import { security } from '../SecurityMiddleware.js';
 
 class RedisRateLimiter {
   constructor(redisClient, options = {}) {
@@ -109,33 +112,30 @@ class RedisRateLimiter {
       const script = `
         local key = KEYS[1]
         local points = tonumber(ARGV[1])
-        local duration = tonumber(ARGV[2])
+        local window = tonumber(ARGV[2]) * 1000
         local max_points = tonumber(ARGV[3])
         local now = tonumber(ARGV[4])
 
-        -- Get current counter
-        local current = redis.call('GET', key)
-        local ttl = redis.call('TTL', key)
+        local used = tonumber(redis.call('GET', key) or '0')
+        local left = redis.call('PTTL', key)
+        local started = left >= 0
 
-        if current == false then
-          -- First request, initialize counter
-          redis.call('SETEX', key, duration, points)
-          return {max_points - points, now + (duration * 1000)}
-        else
-          current = tonumber(current)
-
-          if current + points <= max_points then
-            -- Allow request
-            redis.call('INCRBY', key, points)
-            local remaining = max_points - (current + points)
-            local reset_at = now + (ttl * 1000)
-            return {remaining, reset_at}
-          else
-            -- Deny request (over limit)
-            local reset_at = now + (ttl * 1000)
-            return {0, reset_at}
-          end
+        -- No counter yet, or one without an end: a new window begins
+        if not started then
+          used = 0
+          left = window
         end
+
+        if used + points > max_points then
+          return {0, 0, now + left}
+        end
+
+        if started then
+          redis.call('INCRBY', key, points)
+        else
+          redis.call('SET', key, points, 'PX', window)
+        end
+        return {1, max_points - used - points, now + left}
       `;
 
       const result = await this.redis.eval(
@@ -148,9 +148,9 @@ class RedisRateLimiter {
         now
       );
 
-      const remaining = result[0];
-      const resetAt = result[1];
-      const allowed = remaining >= 0;
+      const allowed = Number(result[0]) === 1;
+      const remaining = Number(result[1]);
+      const resetAt = Number(result[2]);
 
       if (!allowed) {
         // Over limit - create block if configured
@@ -403,10 +403,8 @@ class RedisRateLimiter {
    */
   middleware(options = {}) {
     const self = this;
-    const keyGenerator = options.keyGenerator || ((ctx) => {
-      // Default: use IP address
-      return ctx.request.connection.remoteAddress || 'unknown';
-    });
+    // The visitor's address, read through master.trustedProxies
+    const keyGenerator = options.keyGenerator || ((ctx) => security._getClientIP(ctx.request));
 
     return async (ctx, next) => {
       try {
@@ -422,7 +420,7 @@ class RedisRateLimiter {
           // Rate limit exceeded
           ctx.response.statusCode = 429;
           ctx.response.setHeader('Content-Type', 'application/json');
-          ctx.response.setHeader('Retry-After', Math.ceil((result.resetAt - Date.now()) / 1000));
+          ctx.response.setHeader('Retry-After', Math.max(1, Math.ceil((result.resetAt - Date.now()) / 1000)));
 
           const errorResponse = {
             error: 'Too Many Requests',
@@ -440,19 +438,17 @@ class RedisRateLimiter {
           return; // Don't call next()
         }
 
-        // Request allowed, continue pipeline
-        if (typeof next === 'function') await next();
-
       } catch (error) {
+        // Redis cannot be reached: let the request through (fail open)
         logger.error({
           code: 'MC_RATELIMIT_MIDDLEWARE_ERROR',
           message: 'Rate limit middleware error',
           error: error.message
         });
-
-        // On error, allow request (fail open)
-        if (typeof next === 'function') await next();
       }
+
+      // Outside the try: an error of the app is not an error of the limiter
+      if (typeof next === 'function') await next();
     };
   }
 }

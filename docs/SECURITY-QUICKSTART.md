@@ -31,12 +31,12 @@ master.trustedProxies = ['127.0.0.1', '::1'];
 const server = master.setupServer('http');
 
 // The CSRF check needs a session. `secure: true` is the default; plain http in development needs false.
-// regenerateInterval: never change the session id by time alone, see "Signed out at random" below
+// regenerateInterval: a CSRF token stays good while its page is open, see "A form that was open for a while" below
 master.session.init({ secure: master.environmentType === 'production', sameSite: 'lax', regenerateInterval: Infinity });
 
-// At most 5 sign-in attempts a minute for one address. Use only one such limit in an app: all of them count together.
+// At most 5 sign-in attempts a minute for one address
 master.pipeline.map('/login', (login) => {
-    login.use(pipelineRateLimit({ rateLimitWindow: 60_000, rateLimitMax: 5, trustedProxies: master.trustedProxies }));
+    login.use(pipelineRateLimit({ rateLimitWindow: 60_000, rateLimitMax: 5 }));
 });
 
 // Redirect to HTTPS, CSRF check, cleaning of input, security headers
@@ -94,7 +94,7 @@ export default class UsersController {
 }
 ```
 
-(`this.generateCSRFToken()` exists too, but throws in 2.13.2.)
+(`this.generateCSRFToken()` is the same, without the import.)
 
 ### HTML forms
 
@@ -182,13 +182,14 @@ visitor must always reach the same one, see [DEPLOYMENT.md](../DEPLOYMENT.md#sev
 **A webhook gets `403`.** Add its path to `csrfExcludePaths`. A path covers itself and everything below: `/api/webhook` covers `/api/webhook/stripe`, not `/api/webhooks`.
 Check the sender's signature with `obj.params.formData._rawBody`; `sanitizeInputs` must be off for that.
 
-**Visitors are signed out at random.** By default the session id changes every hour. In 2.13.2 the old id stops working at once, so when a page sends two requests at that moment, the second one
-starts an empty session and its cookie replaces the right one. `regenerateInterval: Infinity` avoids that; step 4 changes the id where it matters.
+**A form that was open for a while gets `403`.** By default the session id changes every hour, and a token belongs to the id it was made for. `regenerateInterval: Infinity` avoids that; step 4 changes the id where it matters.
+
+**Visitors are signed out at random.** Several processes without sticky sessions, a restart, or `useFingerprint`: see [Sessions](../security/README.md#sessions).
 
 **Endless redirects to HTTPS.** The proxy ends TLS and speaks HTTP to the app, and `master.trustedProxies` does not contain the proxy's address. The proxy must also send
 `X-Forwarded-Proto`.
 
-**Every visitor gets `429` at once.** The rate limiter sees the proxy's address. Pass `trustedProxies` as in step 1. It compares whole addresses, not networks such as `10.0.0.0/8`.
+**Every visitor gets `429` at once.** The rate limiter sees the proxy's address. Set `master.trustedProxies` as in step 1.
 
 **Scripts, styles or pictures from elsewhere are blocked.** That is the content security policy of step 1.
 
@@ -207,4 +208,4 @@ starts an empty session and its cookie replaces the right one. `regenerateInterv
 - [ ] `master.staticRoot` is not set to the app's own folder
 - [ ] `GET /server.js`, `/package.json` and `/.env` answer `404`
 
-Known faults of 2.13.2 and how to avoid them: [the audit of the action system](SECURITY-AUDIT-ACTION-SYSTEM.md#status-on-23-december-2026).
+What each part does not do is in [security/README.md](../security/README.md).

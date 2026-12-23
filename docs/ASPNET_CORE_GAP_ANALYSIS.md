@@ -1,7 +1,7 @@
 # MasterController vs ASP.NET Core: gap analysis
 
 *First written for MasterController 2.2.0 (August 2026) against ASP.NET Core 9/10, with Ruby on Rails 8 as a cross-check. The scorecard below
-describes version **2.13.2** (checked 23 December 2026). Every item of the plan that followed from the first analysis has shipped, in 2.3.0 to 2.11.0.*
+describes version **2.14.0** (checked 23 December 2026). Every item of the plan that followed from the first analysis has shipped, in 2.3.0 to 2.11.0.*
 
 ## How this was done
 
@@ -9,11 +9,11 @@ Every ASP.NET Core building block (hosting, DI, configuration, middleware, routi
 
 ## Scorecard
 
-| Area | ASP.NET Core | MasterController 2.13.2 | Verdict |
+| Area | ASP.NET Core | MasterController 2.14.0 | Verdict |
 |---|---|---|---|
-| Hosting / server | Kestrel, HTTPS, HSTS, HTTP→HTTPS redirect, timeouts, proxy headers, graceful shutdown, HTTP/2 | `setupServer('http'\|'https')`, TLS from the environment file with reload, `enableHSTS`, redirect server, timeouts, trusted proxies, `master.stop()` / `useGracefulShutdown()` | have; HTTP/1.1 only ([set `alpnProtocols`](environment-tls-reference.md#set-alpnprotocols)) |
+| Hosting / server | Kestrel, HTTPS, HSTS, HTTP→HTTPS redirect, timeouts, proxy headers, graceful shutdown, HTTP/2 | `setupServer('http'\|'https')`, TLS from the environment file with reload, `enableHSTS`, redirect server, timeouts, trusted proxies, `master.stop()` / `useGracefulShutdown()` | have; HTTP/1.1 only ([HTTP/2](environment-tls-reference.md#http2)) |
 | Middleware pipeline | `Use`/`Map`/`UseWhen`/exception handler, ordering | `pipeline.use/run/map/useError`, loading from a folder in alphabetical order | have; `await next()` does not wait for an async action |
-| Dependency injection | Singleton / Scoped / Transient, scopes, constructor injection | `addSingleton/addScoped/addTransient`, one scope per request (disposed when its work has ended, 2.13.2), `createScope()/useScope()`; services on `this`, transient ones on the request object only | have; no constructor injection |
+| Dependency injection | Singleton / Scoped / Transient, scopes, constructor injection | `addSingleton/addScoped/addTransient`, one scope per request (disposed when its work has ended, 2.13.2), `createScope()/useScope()`; services on `this` | have; no constructor injection |
 | Routing | conventional + attribute routing, constraints, groups, named routes, `resources`-style | `route/resources/group`, typed constraints `:id(int)`, named routes with `urlFor` | have ([guide](MINIMAL_APIS_AND_TESTING.md)) |
 | Controllers & results | `ControllerBase` helpers, filters (auth/resource/action/exception/result), `TempData` | typed results `ok/created/noContent/problem/file/…`, before/after action filters, `obj.temp` | partial: no exception or result filters |
 | Model binding | `[FromBody]/[FromQuery]/[FromRoute]/[FromForm]`, `ModelState` | `static schemas`, `this.model`, `this.modelState`, `this.bind()` | have ([guide](MODEL_BINDING.md)) |
@@ -55,7 +55,7 @@ In the order an enterprise team is likely to ask for it:
 
 gRPC and screens for managing users are left out on purpose.
 
-Known faults of what exists are listed in the status tables of the two audits: [action system](SECURITY-AUDIT-ACTION-SYSTEM.md#status-on-23-december-2026) and
+Older reviews and what became of their findings are in the status tables of the two audits: [action system](SECURITY-AUDIT-ACTION-SYSTEM.md#status-on-23-december-2026) and
 [HTTPS](SECURITY-AUDIT-HTTPS.md#status-on-23-december-2026).
 
 ## How the plan was carried out
@@ -75,7 +75,7 @@ Some parts got another name than the plan had. This table has the names that exi
 | 2.11.0 | API versioning, request localization, health endpoints | [VERSIONING_LOCALIZATION_HEALTH.md](VERSIONING_LOCALIZATION_HEALTH.md) |
 
 Since then: 2.12.0 needs Node.js 22.12 and takes the patched `qs`; 2.13.0 keeps the data of one request away from every other; 2.13.2 keeps the scoped
-services of a request open until its work has ended. [CHANGELOG.md](../CHANGELOG.md) has the details.
+services of a request open until its work has ended; 2.14.0 repairs checks that did not do what their guides said. [CHANGELOG.md](../CHANGELOG.md) has the details.
 
 ## Master CLI vs `dotnet` CLI
 

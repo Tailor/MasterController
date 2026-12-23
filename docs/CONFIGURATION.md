@@ -16,8 +16,8 @@ ASP.NET Core's `IConfiguration` / `IOptions<T>` / `IHostEnvironment` for MasterC
 
 Keys are **case-insensitive** and `:`-separated. Values from env/argv are coerced (`"true"` → `true`, `"42"` → `42`).
 
-A file of rows 1 to 4 that is missing is skipped. So is one that is **not valid JSON**, without a message: when a value is
-missing, look at `master.configuration.sources` and check the file. Comments are not allowed in these files.
+A file of rows 1 to 4 that is missing is skipped. One that is **not valid JSON** is skipped too, and the log says so with the level `ERROR`, the code `MC_CONFIG_SOURCE_FAILED` and the name of the file: watch for it after a
+deployment, because the app runs without those values. Comments are not allowed in these files.
 
 ```js
 import master from 'mastercontroller';

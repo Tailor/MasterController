@@ -23,6 +23,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { logger } from './error/MasterErrorLogger.js';
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -137,6 +138,12 @@ export class ConfigurationRoot {
             try { part = src.load() || {}; }
             catch (err) {
                 if (src.optional === false) throw err;
+                // An optional file may be missing. One that is there and cannot be read is a mistake: say so.
+                logger.error({
+                    code: 'MC_CONFIG_SOURCE_FAILED',
+                    message: `${err.message}. None of its values are used.`,
+                    context: { source: src.name, path: src.path }
+                });
                 part = {};
             }
             data = deepMerge(data, part);

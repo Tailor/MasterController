@@ -159,17 +159,37 @@ export class BackgroundTaskQueue {
         this.maxSize = maxSize;
         this.processed = 0;
         this.failed = 0;
+        this.closed = false;
     }
     get size() { return this._items.length; }
+    /**
+     * The host stops: the jobs that have not begun will not run. Their promises, and those of jobs
+     * that are added from now on, are rejected with the code MC_QUEUE_CLOSED.
+     */
+    close() {
+        this.closed = true;
+        const waiting = this._items.splice(0);
+        for (const item of waiting) item.reject(BackgroundTaskQueue._closedError());
+        if (waiting.length) logger.warn({ code: 'MC_QUEUE_CLOSED', message: `The host is stopping: ${waiting.length} waiting background jobs did not run` });
+    }
+    static _closedError() {
+        const error = new Error('The host is stopping: this background job did not run');
+        error.code = 'MC_QUEUE_CLOSED';
+        return error;
+    }
     /** @param {(scope:Object, signal:AbortSignal)=>any} job */
     enqueue(job) {
         if (typeof job !== 'function') throw new TypeError('backgroundQueue.enqueue(job) requires a function(scope, signal)');
-        if (this._items.length >= this.maxSize) throw new Error(`backgroundQueue is full (${this.maxSize})`);
-        return new Promise((resolve, reject) => {
+        if (!this.closed && this._items.length >= this.maxSize) throw new Error(`backgroundQueue is full (${this.maxSize})`);
+        const done = new Promise((resolve, reject) => {
             const item = { job, resolve, reject };
+            if (this.closed) { reject(BackgroundTaskQueue._closedError()); return; }
             const waiter = this._waiters.shift();
             if (waiter) waiter(item); else this._items.push(item);
         });
+        // Whoever awaits it still gets the error. A caller that does not must not end the process: it is in the log.
+        done.catch(() => {});
+        return done;
     }
     /** Resolves with the next item, or null when the signal aborts. */
     dequeue(signal) {
@@ -192,6 +212,11 @@ export class QueuedHostedService extends BackgroundService {
         this.concurrency = Math.max(1, concurrency | 0);
         this.name = name;
         this.exceptionBehavior = 'ignore';   // a failing job is reported through its promise, never stops the host
+    }
+    /** The job that runs may finish (within the shutdown timeout); the waiting ones are given up. */
+    async stop(options) {
+        this.queue.close();
+        await super.stop(options);
     }
     async executeAsync(signal) {
         const worker = async () => {
@@ -268,8 +293,9 @@ export class HostedServiceManager {
 
     /**
      * Graceful shutdown (idempotent): stopping event -> stop accepting connections
-     * -> stop hosted services in REVERSE order (each bounded by shutdownTimeoutMs)
-     * -> stopped event. Returns the same promise for concurrent callers.
+     * -> stop hosted services in REVERSE order -> stopped event, all within
+     * shutdownTimeoutMs. Open answers (a stream, a slow action) have half of it to
+     * end, then their connections are cut. Returns the same promise for concurrent callers.
      */
     stop({ timeoutMs, reason } = {}) {
         if (this._stopping) return this._stopping;
@@ -278,10 +304,15 @@ export class HostedServiceManager {
             logger.info({ code: 'MC_HOST_STOPPING', reason: reason || 'requested' });
             await this.lifetime._fire('stopping', { reason });
             const server = this.master && this.master.server;
-            if (server && typeof server.close === 'function' && server.listening) {
-                await new Promise((resolve) => { try { server.close(() => resolve()); if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections(); } catch (_) { resolve(); } });
-            }
             const deadline = Date.now() + budget;
+            if (server && typeof server.close === 'function' && server.listening) {
+                const closed = new Promise((resolve) => { try { server.close(() => resolve()); if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections(); } catch (_) { resolve(); } });
+                const { timedOut } = await withTimeout(closed, budget / 2);
+                if (timedOut) {
+                    logger.warn({ code: 'MC_HOST_CONNECTIONS_CUT', message: `Some answers were still open ${budget / 2} ms after the stop: their connections are cut` });
+                    if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+                }
+            }
             for (const { name, service } of [...this._entries].reverse()) {
                 const remaining = Math.max(1, deadline - Date.now());
                 try {

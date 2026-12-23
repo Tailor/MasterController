@@ -18,7 +18,7 @@ import SecurityEnforcement from './security/SecurityEnforcement.js';
 import { MasterPipeline } from './MasterPipeline.js';
 import { MasterTimeout } from './MasterTimeout.js';
 import { MasterRouter } from './MasterRouter.js';
-import { MasterRequest, parseRequestUrl } from './MasterRequest.js';
+import { MasterRequest, RequestError, parseRequestUrl } from './MasterRequest.js';
 import { MasterCors } from './MasterCors.js';
 import { MasterSocket } from './MasterSocket.js';
 import { MasterTemp } from './MasterTemp.js';
@@ -1085,7 +1085,16 @@ class MasterControl {
                     }
 
                     if(credentials.honorCipherOrder === undefined){ credentials.honorCipherOrder = true; }
-                    if(!credentials.ALPNProtocols){ credentials.ALPNProtocols = ['h2', 'http/1.1']; }
+                    // This server speaks HTTP/1.1. A browser that is offered h2 takes it, and the connection fails.
+                    if(!credentials.ALPNProtocols){ credentials.ALPNProtocols = ['http/1.1']; }
+                    if(Array.isArray(credentials.ALPNProtocols) && credentials.ALPNProtocols.includes('h2')){
+                        credentials.ALPNProtocols = credentials.ALPNProtocols.filter((protocol) => protocol !== 'h2');
+                        if(!credentials.ALPNProtocols.length){ credentials.ALPNProtocols = ['http/1.1']; }
+                        logger.warn({
+                            code: 'MC_TLS_NO_HTTP2',
+                            message: 'h2 was taken out of ALPNProtocols: this server speaks HTTP/1.1. For HTTP/2 put a proxy in front of it.'
+                        });
+                    }
                     const server = https.createServer(credentials, async function(req, res) {
                         await $that.serverRun(req, res);
                     });
@@ -1917,34 +1926,42 @@ class MasterControl {
             // in logs without us having to include it in the response body.
             const errorId = `err_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
-            logger.error({
-                code: 'MC_ERR_PIPELINE',
-                message: 'Error in middleware pipeline',
+            // A body over its limit, an upload that cannot be read: the client's fault, not a failure of this server
+            const refused = error instanceof RequestError && error.status < 500;
+            const status = refused ? error.status : 500;
+            const title = http.STATUS_CODES[status];
+
+            logger[refused ? 'warn' : 'error']({
+                code: refused ? error.code : 'MC_ERR_PIPELINE',
+                message: refused ? error.message : 'Error in middleware pipeline',
                 errorId: errorId,
                 error: error.message,
-                stack: error.stack,
+                stack: refused ? undefined : error.stack,
                 path: ctx.request.url,
                 method: ctx.type
             });
 
             if (!ctx.response.headersSent) {
-                ctx.response.statusCode = 500;
+                ctx.response.statusCode = status;
                 ctx.response.setHeader('Content-Type', 'application/json');
                 // SECURITY (v3.0): never echo raw error.message to clients,
                 // even outside production. Error messages frequently include
                 // user input (validation errors echoing the bad value =
                 // reflected XSS / JSON injection), database driver text
                 // (schema disclosure), padding-oracle distinguishers, etc.
-                // Operators correlate via errorId in the log.
+                // Operators correlate via errorId in the log. The text of a RequestError
+                // is this framework's own.
                 // v2.4.0: RFC 7807 ProblemDetails fields (type/title/status/instance)
                 // alongside the legacy { error, errorId } keys — a superset, so
                 // existing clients keep working.
                 ctx.response.end(JSON.stringify({
-                    type: problemTypeFor(500),
-                    title: 'Internal Server Error',
-                    status: 500,
+                    type: problemTypeFor(status),
+                    title: title,
+                    status: status,
+                    detail: refused ? error.message : undefined,
+                    code: refused ? error.code : undefined,
                     instance: ctx.request && ctx.request.url ? String(ctx.request.url).split('?')[0] : undefined,
-                    error: 'Internal Server Error',
+                    error: title,
                     errorId: errorId
                 }));
             }

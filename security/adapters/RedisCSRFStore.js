@@ -10,8 +10,8 @@
  *
  * Usage:
  *
- *   const Redis = require('ioredis');
- *   const { RedisCSRFStore } = require('./security/adapters/RedisCSRFStore');
+ *   import Redis from 'ioredis';
+ *   import { RedisCSRFStore } from 'mastercontroller/security/adapters/RedisCSRFStore.js';
  *
  *   const redis = new Redis({ host: 'localhost', port: 6379 });
  *
@@ -19,8 +19,8 @@
  *     ttl: 3600  // 1 hour token lifetime
  *   });
  *
- *   // Use with MasterController CSRF middleware
- *   master.csrf.setStore(csrfStore);
+ *   master.pipeline.use(csrfStore.middleware());                    // after master.session.init()
+ *   const token = await csrfStore.get(obj.request.sessionId);       // in an action, for the form
  *
  * Features:
  * - Distributed CSRF token validation
@@ -32,6 +32,7 @@
 
 import crypto from 'node:crypto';
 import { logger } from '../../error/MasterErrorLogger.js';
+import { security, sentCsrfToken } from '../SecurityMiddleware.js';
 
 class RedisCSRFStore {
   constructor(redisClient, options = {}) {
@@ -307,76 +308,50 @@ class RedisCSRFStore {
       errorMessage = 'Invalid CSRF token'
     } = options;
 
+    const refuse = (ctx, message) => {
+      ctx.response.statusCode = 403;
+      ctx.response.setHeader('Content-Type', 'application/json');
+      ctx.response.end(JSON.stringify({ error: 'Forbidden', message }));
+    };
+
     return async (ctx, next) => {
       try {
-        // Get session ID from context
-        const sessionId = ctx.session?.id || ctx.sessionId;
+        // The session middleware keeps the id on the request
+        const sessionId = ctx.request.sessionId || ctx.sessionId || ctx.session?.id;
+        const method = ctx.request.method.toUpperCase();
 
-        if (!sessionId) {
+        if (ignoreMethods.includes(method)) {
+          // Ensure a token exists for this session
+          if (sessionId) await self.get(sessionId);
+        } else if (!sessionId) {
           logger.warn({
             code: 'MC_CSRF_NO_SESSION',
-            message: 'CSRF check skipped - no session ID',
+            message: 'Request refused: a CSRF token belongs to a session, and there is none',
             path: ctx.request.url
           });
-          if (typeof next === 'function') return await next();
-          return;
+          return refuse(ctx, 'CSRF token required');
+        } else {
+          const token = sentCsrfToken(ctx, { header: tokenHeader, field: tokenField });
+
+          if (!token) {
+            logger.warn({
+              code: 'MC_CSRF_TOKEN_MISSING',
+              message: 'CSRF token missing in request',
+              path: ctx.request.url
+            });
+            return refuse(ctx, 'CSRF token required');
+          }
+
+          if (!(await self.validate(sessionId, token))) {
+            logger.error({
+              code: 'MC_CSRF_VALIDATION_FAILED',
+              message: 'CSRF token validation failed',
+              path: ctx.request.url,
+              ip: security._getClientIP(ctx.request)
+            });
+            return refuse(ctx, errorMessage);
+          }
         }
-
-        // Skip CSRF check for safe methods
-        const method = ctx.request.method.toUpperCase();
-        if (ignoreMethods.includes(method)) {
-          // Ensure token exists for this session
-          await self.get(sessionId);
-          if (typeof next === 'function') return await next();
-          return;
-        }
-
-        // Get token from request (header or body)
-        const token = ctx.request.headers[tokenHeader.toLowerCase()]
-          || ctx.body?.[tokenField]
-          || ctx.query?.[tokenField];
-
-        if (!token) {
-          logger.warn({
-            code: 'MC_CSRF_TOKEN_MISSING',
-            message: 'CSRF token missing in request',
-            sessionId: sessionId,
-            path: ctx.request.url
-          });
-
-          ctx.response.statusCode = 403;
-          ctx.response.setHeader('Content-Type', 'application/json');
-          ctx.response.end(JSON.stringify({
-            error: 'Forbidden',
-            message: 'CSRF token required'
-          }));
-          return;
-        }
-
-        // Validate token
-        const valid = await self.validate(sessionId, token);
-
-        if (!valid) {
-          logger.error({
-            code: 'MC_CSRF_VALIDATION_FAILED',
-            message: 'CSRF token validation failed',
-            sessionId: sessionId,
-            path: ctx.request.url,
-            ip: ctx.request.connection.remoteAddress
-          });
-
-          ctx.response.statusCode = 403;
-          ctx.response.setHeader('Content-Type', 'application/json');
-          ctx.response.end(JSON.stringify({
-            error: 'Forbidden',
-            message: errorMessage
-          }));
-          return;
-        }
-
-        // Token valid, continue pipeline
-        if (typeof next === 'function') await next();
-
       } catch (error) {
         logger.error({
           code: 'MC_CSRF_MIDDLEWARE_ERROR',
@@ -385,9 +360,13 @@ class RedisCSRFStore {
         });
 
         // On error, deny for security (fail closed)
-        ctx.response.statusCode = 500;
+        if (!ctx.response.headersSent) ctx.response.statusCode = 500;
         ctx.response.end('Internal Server Error');
+        return;
       }
+
+      // Outside the try: an error of the app is not an error of the check
+      if (typeof next === 'function') await next();
     };
   }
 

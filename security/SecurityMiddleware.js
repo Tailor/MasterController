@@ -25,14 +25,16 @@
 import crypto from 'node:crypto';
 import { logger } from '../error/MasterErrorLogger.js';
 
-// --- Shared stores (module-scope so multiple instances see the same state) ---
-// Rate-limit and CSRF stores must be shared across the singleton and any
-// factory-wrapped middleware instances. In a single-process deployment the
-// default `Map` is fine. Multi-instance deployments MUST inject a shared
+// --- Stores ---
+// Every rate limiter counts for itself: a limit on sign-ins is not used up by
+// page views. CSRF tokens are shared, because the singleton issues them and any
+// factory-wrapped middleware may validate them. In a single-process deployment
+// the default `Map`s are fine. Multi-instance deployments MUST inject a shared
 // Redis-backed adapter via `security.useRateLimitStore(store)` and
 // `security.useCsrfStore(store)` — otherwise each process has its own bucket
 // (effective rate limit is N_workers * rateLimitMax) and CSRF rotate-on-use
-// silently fails when the issue and validate hit different processes.
+// silently fails when the issue and validate hit different processes. In a
+// shared store the keys of each limiter start with its name.
 //
 // The adapter contract is a subset of the Map interface:
 //   get(key) -> value | undefined
@@ -44,8 +46,14 @@ import { logger } from '../error/MasterErrorLogger.js';
 //
 // A Redis adapter that provides these methods (using EX for TTL) is enough
 // for both the rate-limit and CSRF paths.
-let rateLimitStore = new Map();
+let sharedRateLimitStore = null;
 let csrfTokenStore = new Map();
+
+// The limiters of this process, in the order they were made. The order is the
+// same in every process that runs the same app, so it names a limiter that was
+// given no name.
+const limiters = new Set();
+let limitersMade = 0;
 
 function __assertStoreShape(store, label) {
     if (!store || typeof store !== 'object') throw new TypeError(`${label} must be a non-null object`);
@@ -122,8 +130,14 @@ class SecurityMiddleware {
         // options-only behavior when no master is bound (useful for tests).
         this._master = null;
 
-        // Per-identity offense count (drives exponential backoff).
+        // The counts of this limiter, and the offenses of each identity
+        // (which drive the exponential backoff).
+        this._counts = new Map();
         this._offenses = new Map();
+        if (this.rateLimitEnabled) {
+            this.rateLimitName = String(options.name || `limit${++limitersMade}`);
+            limiters.add(this);
+        }
 
         this._startCleanup();
     }
@@ -142,10 +156,11 @@ class SecurityMiddleware {
      * The store must implement Map's get/set/delete/entries/keys/size interface.
      * Multi-instance deployments MUST call this — otherwise each worker has
      * its own bucket and the effective rate limit is N_workers × rateLimitMax.
+     * All limiters use the store, each with its own keys.
      */
     useRateLimitStore(store) {
         __assertStoreShape(store, 'rate-limit store');
-        rateLimitStore = store;
+        sharedRateLimitStore = store;
     }
 
     /**
@@ -168,6 +183,7 @@ class SecurityMiddleware {
             clearInterval(this._cleanupInterval);
             this._cleanupInterval = null;
         }
+        limiters.delete(this);
     }
 
     // ---------------- Standard security headers + HSTS ----------------
@@ -265,64 +281,28 @@ class SecurityMiddleware {
         }
 
         const identifier = this._getClientIdentifier(req);
-        const now = Date.now();
-        const windowStart = now - this.rateLimitWindow;
+        const { allowed, triggered, remaining, resetAt } = this.countRequest(identifier);
 
-        let record = rateLimitStore.get(identifier);
-        if (!record) {
-            record = { requests: [], blocked: false, blockExpiry: 0 };
-            this._setRateLimitRecord(identifier, record);
-        } else {
-            // Touch for LRU: reinsertion moves the key to end of iteration order.
-            rateLimitStore.delete(identifier);
-            rateLimitStore.set(identifier, record);
-        }
+        res.setHeader('X-RateLimit-Limit', this.rateLimitMax);
+        res.setHeader('X-RateLimit-Remaining', remaining);
+        res.setHeader('X-RateLimit-Reset', new Date(resetAt).toISOString());
 
-        if (record.blocked && now < record.blockExpiry) {
-            const retryAfter = Math.ceil((record.blockExpiry - now) / 1000);
+        if (!allowed) {
+            const retryAfter = Math.max(1, Math.ceil((resetAt - Date.now()) / 1000));
             res.setHeader('Retry-After', retryAfter);
-            res.setHeader('X-RateLimit-Limit', this.rateLimitMax);
-            res.setHeader('X-RateLimit-Remaining', 0);
-            res.setHeader('X-RateLimit-Reset', new Date(record.blockExpiry).toISOString());
 
             logger.warn({
-                code: 'MC_SECURITY_RATE_LIMIT_EXCEEDED',
-                message: 'Rate limit exceeded',
-                context: { identifier: this._hashIdentifier(identifier), ip: this._getClientIP(req) }
-            });
-
-            res.writeHead(429, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({
-                error: 'Too Many Requests',
-                message: 'Rate limit exceeded. Please try again later.',
-                retryAfter
-            }));
-            return;
-        }
-
-        record.requests = record.requests.filter(ts => ts > windowStart);
-
-        if (record.requests.length >= this.rateLimitMax) {
-            const offenseCount = (this._offenses.get(identifier) || 0) + 1;
-            this._offenses.set(identifier, offenseCount);
-            const blockMs = this._computeBlockDurationMs(identifier, offenseCount);
-
-            record.blocked = true;
-            record.blockExpiry = now + blockMs;
-
-            logger.warn({
-                code: 'MC_SECURITY_RATE_LIMIT_TRIGGERED',
-                message: 'Rate limit triggered',
+                code: triggered ? 'MC_SECURITY_RATE_LIMIT_TRIGGERED' : 'MC_SECURITY_RATE_LIMIT_EXCEEDED',
+                message: triggered ? 'Rate limit triggered' : 'Rate limit exceeded',
                 context: {
+                    limiter: this.rateLimitName,
                     identifier: this._hashIdentifier(identifier),
                     ip: this._getClientIP(req),
-                    offenseCount,
-                    blockMs
+                    offenseCount: this._offenses.get(identifier) || 0,
+                    retryAfter
                 }
             });
 
-            const retryAfter = Math.ceil(blockMs / 1000);
-            res.setHeader('Retry-After', retryAfter);
             res.writeHead(429, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({
                 error: 'Too Many Requests',
@@ -331,25 +311,66 @@ class SecurityMiddleware {
             }));
             return;
         }
-
-        record.requests.push(now);
-        const remaining = this.rateLimitMax - record.requests.length;
-        const resetTime = now + this.rateLimitWindow;
-        res.setHeader('X-RateLimit-Limit', this.rateLimitMax);
-        res.setHeader('X-RateLimit-Remaining', remaining);
-        res.setHeader('X-RateLimit-Reset', new Date(resetTime).toISOString());
 
         if (typeof next === 'function') next();
     }
 
-    _setRateLimitRecord(identifier, record) {
-        rateLimitStore.set(identifier, record);
-        // Enforce LRU cap. Map iteration is insertion order, so the first
-        // key is the least recently touched. Evict until we're within the cap.
-        while (rateLimitStore.size > this.rateLimitStoreMax) {
-            const oldest = rateLimitStore.keys().next().value;
-            rateLimitStore.delete(oldest);
-            this._offenses.delete(oldest);
+    /**
+     * Count one request of this identity.
+     * @returns {{ allowed: boolean, triggered: boolean, remaining: number, resetAt: number }}
+     *   `triggered` is true for the request that starts a block.
+     */
+    countRequest(identifier) {
+        const now = Date.now();
+        const store = this._store();
+        const key = this._key(identifier);
+
+        const record = store.get(key) || { requests: [], blocked: false, blockExpiry: 0 };
+        // Touch for LRU: reinsertion moves the key to the end of the iteration order.
+        store.delete(key);
+
+        let result;
+        if (record.blocked && now < record.blockExpiry) {
+            result = { allowed: false, triggered: false, remaining: 0, resetAt: record.blockExpiry };
+        } else {
+            record.blocked = false;
+            record.requests = record.requests.filter(ts => ts > now - this.rateLimitWindow);
+            if (record.requests.length >= this.rateLimitMax) {
+                const offenseCount = (this._offenses.get(identifier) || 0) + 1;
+                this._offenses.set(identifier, offenseCount);
+                record.blocked = true;
+                record.blockExpiry = now + this._computeBlockDurationMs(identifier, offenseCount);
+                result = { allowed: false, triggered: true, remaining: 0, resetAt: record.blockExpiry };
+            } else {
+                record.requests.push(now);
+                result = { allowed: true, triggered: false, remaining: this.rateLimitMax - record.requests.length, resetAt: now + this.rateLimitWindow };
+            }
+        }
+
+        store.set(key, record);
+        this._evictOldest(store);
+        return result;
+    }
+
+    // Where this limiter counts: its own Map, or the store of useRateLimitStore().
+    _store() { return sharedRateLimitStore || this._counts; }
+    _keyPrefix() { return sharedRateLimitStore ? `${this.rateLimitName}:` : ''; }
+    _key(identifier) { return this._keyPrefix() + identifier; }
+
+    /** The keys of this limiter in the store, the least recently used first. */
+    *_keys(store) {
+        const prefix = this._keyPrefix();
+        for (const key of store.keys()) if (String(key).startsWith(prefix)) yield key;
+    }
+
+    _evictOldest(store) {
+        // Enforce the LRU cap. Map iteration is insertion order, so the first
+        // key is the least recently touched.
+        while (store.size > this.rateLimitStoreMax) {
+            const { value: oldest, done } = this._keys(store).next();
+            if (done) return;
+            store.delete(oldest);
+            this._offenses.delete(String(oldest).slice(this._keyPrefix().length));
         }
     }
 
@@ -476,8 +497,11 @@ class SecurityMiddleware {
     }
 
     _getClientIP(req) {
-        if (this._master && typeof this._master.getClientIp === 'function') {
-            return this._master.getClientIp(req) || 'unknown';
+        // A middleware made by one of the factories below asks the app that the singleton
+        // belongs to, unless it was given its own list of proxies.
+        const master = this._master || (this.options.trustedProxies ? null : security._master);
+        if (master && typeof master.getClientIp === 'function') {
+            return master.getClientIp(req) || 'unknown';
         }
         const trustedProxies = this.options.trustedProxies || [];
         const peer = req.socket?.remoteAddress || req.connection?.remoteAddress || 'unknown';
@@ -518,12 +542,17 @@ class SecurityMiddleware {
                 if (now > data.expiry) csrfTokenStore.delete(token);
             }
 
-            for (const [identifier, record] of rateLimitStore.entries()) {
+            if (!this.rateLimitEnabled) return;
+            const store = this._store();
+            const prefix = this._keyPrefix();
+            for (const [key, record] of store.entries()) {
+                // The keys of another limiter have another window
+                if (!String(key).startsWith(prefix)) continue;
                 const windowStart = now - this.rateLimitWindow;
                 record.requests = record.requests.filter(ts => ts > windowStart);
                 if (record.requests.length === 0 && !record.blocked) {
-                    rateLimitStore.delete(identifier);
-                    this._offenses.delete(identifier);
+                    store.delete(key);
+                    this._offenses.delete(String(key).slice(prefix.length));
                 }
                 if (record.blocked && now > record.blockExpiry) {
                     record.blocked = false;
@@ -537,17 +566,21 @@ class SecurityMiddleware {
 
     // ---------------- Public introspection (used by tests + ops) ----------------
 
+    /** Forget what this identity did. On the singleton `security`: in every limiter of the app. */
     clearRateLimit(identifier) {
-        rateLimitStore.delete(identifier);
-        this._offenses.delete(identifier);
+        for (const limiter of this === security ? limiters : [this]) {
+            limiter._store().delete(limiter._key(identifier));
+            limiter._offenses.delete(identifier);
+        }
     }
 
+    /** How many identities this limiter counts. */
     getRateLimitStoreSize() {
-        return rateLimitStore.size;
+        return [...this._keys(this._store())].length;
     }
 
     getRateLimitStatus(identifier) {
-        const record = rateLimitStore.get(identifier);
+        const record = this._store().get(this._key(identifier));
         if (!record) {
             return { requests: 0, remaining: this.rateLimitMax, blocked: false };
         }
@@ -561,6 +594,22 @@ class SecurityMiddleware {
             blockExpiry: record.blocked ? record.blockExpiry : null
         };
     }
+}
+
+/**
+ * The CSRF token a request carries: a header, the field of a form or JSON body, or the query.
+ * @param {Object} ctx - The pipeline's context, or a controller's request object
+ */
+function sentCsrfToken(ctx, { header = 'x-csrf-token', field = '_csrf' } = {}) {
+    const body = ctx.params?.formData;
+    const found = ctx.request.headers[header.toLowerCase()]
+        || body?.[field]
+        || body?.fields?.[field]
+        || ctx.params?.query?.[field]
+        || ctx.requrl?.query?.[field];
+    // Repeated fields arrive as a list
+    const token = Array.isArray(found) ? found[0] : found;
+    return typeof token === 'string' && token !== '' ? token : null;
 }
 
 // Singleton the framework wires up. MasterControl.setupServer() calls
@@ -580,7 +629,8 @@ function cors(options = {}) {
 
 function rateLimit(options = {}) {
     const instance = new SecurityMiddleware({ ...options, headers: false, csrf: false, cors: false });
-    return (req, res, next) => instance.rateLimitMiddleware(req, res, next);
+    // `limiter` gives the counts of this limit: getRateLimitStatus(), clearRateLimit()
+    return Object.assign((req, res, next) => instance.rateLimitMiddleware(req, res, next), { limiter: instance });
 }
 
 function csrf(options = {}) {
@@ -618,12 +668,13 @@ function pipelineCors(options = {}) {
 
 function pipelineRateLimit(options = {}) {
     const instance = new SecurityMiddleware({ ...options, headers: false, csrf: false, cors: false });
-    return async (ctx, next) => {
+    const middleware = async (ctx, next) => {
         let nextCalled = false;
         const oldNext = () => { nextCalled = true; };
         instance.rateLimitMiddleware(ctx.request, ctx.response, oldNext);
         if (!ctx.response.writableEnded && nextCalled && typeof next === 'function') await next();
     };
+    return Object.assign(middleware, { limiter: instance });
 }
 
 function pipelineCsrf(options = {}) {
@@ -649,5 +700,6 @@ export {
     pipelineSecurityHeaders,
     pipelineCors,
     pipelineRateLimit,
-    pipelineCsrf
+    pipelineCsrf,
+    sentCsrfToken
 };

@@ -32,6 +32,31 @@ const SIZE_LIMITS = {
     MAX_TEXT_SIZE: 1 * 1024 * 1024          // 1MB for text
 };
 
+// A refused body is read to its end and thrown away, so that the client can read the answer; not longer than this
+const DRAIN_TIMEOUT_MS = 30000;
+
+/**
+ * A request that is refused before it reaches an action: a body over its limit, an upload that
+ * cannot be read. `status` is the HTTP status of the answer.
+ */
+class RequestError extends Error {
+    constructor(status, code, message) {
+        super(message);
+        this.name = 'RequestError';
+        this.status = status;
+        this.code = code;
+    }
+}
+
+/** Read what is left of a refused request and drop it. */
+function drain(request) {
+    if (typeof request.resume !== 'function' || request.readableEnded || request.destroyed) return;
+    const timer = setTimeout(() => request.destroy(), DRAIN_TIMEOUT_MS);
+    timer.unref();
+    request.once('close', () => clearTimeout(timer));
+    request.resume();
+}
+
 /**
  * Parse a request target (`req.url`) into the shape `ctx.requrl` has always had:
  * `{ pathname, search, query, path, hash }`, with `query` a null-prototype object
@@ -229,9 +254,20 @@ class MasterRequest{
                     requestId: $that.getRequestId(httpRequest),
                     reason: securityCheck.reason
                 });
-                reject(new Error(securityCheck.reason));
+                drain(request);
+                reject(new RequestError(securityCheck.status, 'MC_REQ_REFUSED', securityCheck.reason));
                 return;
             }
+
+            // Every body reader ends here: with the body, or with a body over its limit
+            const answered = (onBody) => (data, tooLarge) => {
+                if (tooLarge) {
+                    reject(new RequestError(413, 'MC_REQ_BODY_TOO_LARGE', `${data.error} (at most ${data.maxSize} bytes)`));
+                    return;
+                }
+                onBody(data);
+                resolve(parsed);
+            };
             let requrl = requestOrContext.requrl || request.requrl;
 
             // Fallback: If requrl not set, parse from request.url
@@ -245,10 +281,7 @@ class MasterRequest{
                     const contentType = contentTypeManager.parse(request);
                     switch(contentType.type){
                         case CONTENT_TYPES.FORM_URLENCODED:
-                            $that.urlEncodeStream(request, function(data){
-                                parsed.formData = data;
-                                resolve(parsed);
-                            });                      
+                            $that.urlEncodeStream(request, answered((data) => { parsed.formData = data; }));
                         break 
                         case CONTENT_TYPES.MULTIPART_FORM:
                             // Offer operturnity to add options. find a way to add dependecy injection. to request
@@ -272,13 +305,25 @@ class MasterRequest{
                                 let uploadAborted = false;
                                 let totalUploadedSize = 0; // CRITICAL: Track total upload size
 
+                                // Not before the file is closed: one that is just being created would come back
+                                const discard = async (file) => {
+                                    const stream = file._writeStream;
+                                    if (stream && !stream.closed) {
+                                        await new Promise((done) => { stream.once('close', done); stream.destroy(); });
+                                    }
+                                    if (file.filepath) await $that.deleteFileBuffer(file.filepath, httpRequest);
+                                };
+                                const discardUploads = () => { for (const file of uploadedFiles) discard(file); };
+
                                 form.on('field', function(field, value) {
                                     parsed.formData.fields[field] = value;
                                 });
 
                                 form.on('fileBegin', function(formname, file) {
-                                    // Track file for potential cleanup
+                                    // Track file for potential cleanup. The file that is one too many arrives
+                                    // here after its 'error', and is opened when this handler has returned.
                                     uploadedFiles.push(file);
+                                    if (uploadAborted) setImmediate(discard, file);
                                 });
 
                                 form.on('file', function(field, file) {
@@ -299,16 +344,9 @@ class MasterRequest{
                                             maxSize: maxTotalSize
                                         });
 
-                                        // Cleanup all uploaded files (async)
-                                        Promise.all(
-                                            uploadedFiles
-                                                .filter(f => f.filepath)
-                                                .map(f => $that.deleteFileBuffer(f.filepath, httpRequest))
-                                        ).catch(() => {
-                                            // Cleanup errors already logged by deleteFileBuffer
-                                        });
-
-                                        reject(new Error(`Total upload size exceeds limit (${maxTotalSize} bytes)`));
+                                        discardUploads();
+                                        drain(request);
+                                        reject(new RequestError(413, 'MC_REQ_UPLOAD_REFUSED', `Total upload size exceeds limit (${maxTotalSize} bytes)`));
                                         return;
                                     }
 
@@ -330,8 +368,9 @@ class MasterRequest{
                                     });
                                 });
 
-                                form.on('error', function(err) {
+                                const refuseUpload = (err) => {
                                     // CRITICAL: Handle upload errors
+                                    if (uploadAborted) return;
                                     uploadAborted = true;
                                     logger.error({
                                         code: 'MC_REQ_UPLOAD_ERROR',
@@ -340,17 +379,12 @@ class MasterRequest{
                                         error: err.message
                                     });
 
-                                    // Cleanup temporary files (async)
-                                    Promise.all(
-                                        uploadedFiles
-                                            .filter(file => file.filepath)
-                                            .map(file => $that.deleteFileBuffer(file.filepath, httpRequest))
-                                    ).catch(() => {
-                                        // Cleanup errors already logged by deleteFileBuffer
-                                    });
-
-                                    reject(new Error(`File upload failed: ${err.message}`));
-                                });
+                                    discardUploads();
+                                    drain(request);
+                                    const status = err.httpCode >= 400 && err.httpCode < 500 ? err.httpCode : 500;
+                                    reject(new RequestError(status, 'MC_REQ_UPLOAD_REFUSED', `File upload failed: ${err.message}`));
+                                };
+                                form.on('error', refuseUpload);
 
                                 form.on('aborted', function() {
                                     // CRITICAL: Handle client abort (connection closed)
@@ -361,15 +395,7 @@ class MasterRequest{
                                         requestId: $that.getRequestId(httpRequest)
                                     });
 
-                                    // Cleanup temporary files (async)
-                                    Promise.all(
-                                        uploadedFiles
-                                            .filter(file => file.filepath)
-                                            .map(file => $that.deleteFileBuffer(file.filepath, httpRequest))
-                                    ).catch(() => {
-                                        // Cleanup errors already logged by deleteFileBuffer
-                                    });
-
+                                    discardUploads();
                                     reject(new Error('File upload aborted by client'));
                                 });
 
@@ -380,7 +406,8 @@ class MasterRequest{
                                     }
                                 });
 
-                                form.parse(request);
+                                // The promise of parse() fails with the same error as the event
+                                form.parse(request).catch(refuseUpload);
 
                             }else{
 
@@ -393,27 +420,13 @@ class MasterRequest{
                             }
                         break
                         case CONTENT_TYPES.JSON:
-                            $that.jsonStream(request, function(data){
-                                parsed.formData = data;
-                                resolve(parsed);
-                            });  
-
+                            $that.jsonStream(request, answered((data) => { parsed.formData = data; }));
                         break
                         case CONTENT_TYPES.HTML: 
-                            $that.textStream(request, function(data){
-                                parsed.formData = {};
-                                parsed.formData.textField = data;
-                                resolve(parsed);
-                            });  
-
+                            $that.textStream(request, answered((data) => { parsed.formData = { textField: data }; }));
                         break
                         case CONTENT_TYPES.PLAIN: 
-                        $that.fetchData(request, function(data){
-                            parsed.formData = data;
-                            resolve(parsed);
-
-                        });
-
+                            $that.fetchData(request, answered((data) => { parsed.formData = data; }));
                         break
                         default:
                             var errorMessage = `Cannot parse - We currently support text/plain, text/html, application/json, multipart/form-data, and application/x-www-form-urlencoded - your sending us = ${contentType.type}`;
@@ -442,6 +455,7 @@ class MasterRequest{
             reject(new Error(`Request parsing failed: ${error.message}`));
         }
     }).catch((error) => {
+        if (error instanceof RequestError) throw error;   // logged where it was refused
         // Catch any unhandled promise rejections
         logger.error({
             code: 'MC_REQ_UNHANDLED_REJECTION',
@@ -468,6 +482,7 @@ class MasterRequest{
    * @returns {Object} Validation result
    * @returns {boolean} result.valid - Whether request passes validation
    * @returns {string} result.reason - Reason for validation failure
+   * @returns {number} result.status - HTTP status of the answer
    */
   _validateSecurityHeaders(request) {
       // Check content-length header
@@ -475,6 +490,7 @@ class MasterRequest{
       if (!isNaN(contentLength) && contentLength > 200 * 1024 * 1024) { // 200MB hard limit
           return {
               valid: false,
+              status: 413,
               reason: 'Content-Length exceeds maximum allowed size (200MB)'
           };
       }
@@ -484,6 +500,7 @@ class MasterRequest{
           if (typeof value === 'string' && value.length > 8192) { // 8KB per header
               return {
                   valid: false,
+                  status: 431,
                   reason: `Header ${key} exceeds maximum length`
               };
           }
@@ -494,6 +511,7 @@ class MasterRequest{
           if (typeof value === 'string' && value.includes('\0')) {
               return {
                   valid: false,
+                  status: 400,
                   reason: `Header ${key} contains null bytes`
               };
           }
@@ -535,9 +553,11 @@ class MasterRequest{
    * @param {string} message - Human-readable error message
    * @param {Function} callback - Callback function to invoke with error
    * @param {Object} details - Additional error details
+   * @param {boolean} [tooLarge] - The body is over its limit: read the rest and drop it
    * @returns {void}
    */
-  _handleStreamError(request, code, message, callback, details = {}) {
+  _handleStreamError(request, code, message, callback, details = {}, tooLarge = false) {
+      if (tooLarge) drain(request);
       logger.error({
           code,
           message,
@@ -548,14 +568,13 @@ class MasterRequest{
       callback({
           error: message,
           ...details
-      });
+      }, tooLarge);
   }
 
   /**
    * Parse text/plain request body with DoS protection
    *
-   * Implements size limits and stream error handling. Destroys request
-   * stream if payload exceeds maxBytes limit.
+   * Implements a size limit (`maxTextSize`) and stream error handling.
    *
    * @private
    * @param {Request} request - HTTP request stream
@@ -579,7 +598,7 @@ class MasterRequest{
     const decoder = new StringDecoder('utf-8');
     let body = '';
     let receivedBytes = 0;
-    const maxBytes = 1 * 1024 * 1024; // 1MB limit
+    const maxBytes = this.options.maxTextSize || SIZE_LIMITS.MAX_TEXT_SIZE;
     let errorOccurred = false;
 
     try {
@@ -592,13 +611,13 @@ class MasterRequest{
             // Prevent memory overload
             if (receivedBytes > maxBytes) {
               errorOccurred = true;
-              request.destroy();
               this._handleStreamError(
                   request,
                   'MC_REQ_TEXT_PAYLOAD_TOO_LARGE',
                   'Payload too large',
                   func,
-                  { receivedBytes, maxBytes, maxSize: maxBytes }
+                  { receivedBytes, maxBytes, maxSize: maxBytes },
+                  true
               );
               return;
             }
@@ -701,6 +720,7 @@ class MasterRequest{
             filePath
         });
     } catch (err) {
+        if (err.code === 'ENOENT') return;   // gone already
         logger.error({
             code: 'MC_REQ_FILE_DELETE_FAILED',
             message: 'Failed to delete temporary file',
@@ -748,13 +768,13 @@ class MasterRequest{
           // Prevent memory overload (DoS protection)
           if (receivedBytes > maxBytes) {
               errorOccurred = true;
-              request.destroy();
               this._handleStreamError(
                   request,
                   'MC_REQ_FORM_DATA_TOO_LARGE',
                   'Payload too large',
                   func,
-                  { receivedBytes, maxBytes, maxSize: maxBytes }
+                  { receivedBytes, maxBytes, maxSize: maxBytes },
+                  true
               );
               return;
           }
@@ -856,13 +876,13 @@ class MasterRequest{
           // Prevent memory overload (DoS protection)
           if (receivedBytes > maxBytes) {
               errorOccurred = true;
-              request.destroy();
               this._handleStreamError(
                   request,
                   'MC_REQ_JSON_PAYLOAD_TOO_LARGE',
                   'JSON payload too large',
                   func,
-                  { receivedBytes, maxBytes, maxSize: maxBytes }
+                  { receivedBytes, maxBytes, maxSize: maxBytes },
+                  true
               );
               return;
           }
@@ -962,13 +982,13 @@ class MasterRequest{
           // Prevent memory overload (DoS protection)
           if (receivedBytes > maxBytes) {
               errorOccurred = true;
-              request.destroy();
               this._handleStreamError(
                   request,
                   'MC_REQ_TEXT_PAYLOAD_TOO_LARGE',
                   'Text payload too large',
                   func,
-                  { receivedBytes, maxBytes, maxSize: maxBytes }
+                  { receivedBytes, maxBytes, maxSize: maxBytes },
+                  true
               );
               return;
           }
@@ -1008,4 +1028,4 @@ class MasterRequest{
   }
 }
 
-export { MasterRequest, parseRequestUrl };
+export { MasterRequest, RequestError, parseRequestUrl };

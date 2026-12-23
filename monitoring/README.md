@@ -129,8 +129,8 @@ await exporter.init();                           // uses prom-client if it is in
 master.pipeline.use(exporter.middleware());      // serves /_metrics
 ```
 
-**Its numbers for requests are wrong for most actions in 2.13.2.** It records the status and the time when the middleware chain returns, and that is before an `async` action has finished: an action that answers `404` after 200 ms is counted as `200` in 1 ms.
-Metrics that you add with `registerMetric()` are missing as soon as `prom-client` is used, and unreadable when they have labels. So use the example above. What remains useful are the numbers of the process.
+It counts a request when its answer has been sent, with the status and the time of the answer. A client that left before there was an answer counts as `499`. Add it as the first middleware, or it does not see what an earlier one answers.
+Metrics of your own that you add with `registerMetric()` are missing as soon as `prom-client` is used, and unreadable when they have labels: use the example above for those.
 
 Options: `endpoint` (`'/_metrics'`), `prefix` (`'mastercontroller_'`), `collectDefaultMetrics` (`true`), `metricsMax` (5000 combinations), `authorize` (as in [Health checks](#health-checks)).
 

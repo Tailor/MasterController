@@ -6,7 +6,7 @@
 
 > **v2.0 is ESM-only.** MasterController 2.x is a pure ECMAScript Module package, without CommonJS support. If your app uses `require('mastercontroller')`, you need 1.x until you can move to `import master from 'mastercontroller'`. Move soon: 1.x has had no release since 2.0 (April 2026), so it lacks every security fix since then. See [Migrating from v1.x](#migrating-from-v1x).
 
-> **🔐 Run 2.13.2 or later.** In every version before 2.13.0 one request could be given another's data: a request without a body got the body or the uploaded files of the one before it, and two requests at once could mix up their query strings. See [what's new](#whats-new). Coming from 2.0.0–2.0.3? Some defaults changed in 2.0.4: read the [v2.0.4 Migration Notes](#v204-security-release---migration-required).
+> **🔐 Run 2.14.0 or later.** It repairs several checks that did not protect what they should, see the [changelog](CHANGELOG.md). In every version before 2.13.0 one request could be given another's data: a request without a body got the body or the uploaded files of the one before it, and two requests at once could mix up their query strings. See [what's new](#whats-new). Coming from 2.0.0–2.0.3? Some defaults changed in 2.0.4: read the [v2.0.4 Migration Notes](#v204-security-release---migration-required).
 
 MasterController is an MVC server framework for Node.js. It has a middleware pipeline in the style of ASP.NET Core, routing, controllers, dependency injection, sessions, rate limiting, health checks and security middleware.
 
@@ -25,6 +25,7 @@ MasterController is an MVC server framework for Node.js. It has a middleware pip
 
 | Version | What changed |
 |---|---|
+| **2.14.0** | **Security and repairs.** Filters, `requireHTTPS()`, rate limits, the Redis limiter and CSRF store, claims policies, cleaning of HTML, the output cache and log redaction do what their guides say. Your own action wins over a framework method of the same name. Route values arrive decoded and unchanged. A body that is too large gets `413`. **Read [what an app may have to change](CHANGELOG.md#2140--what-protects-something-protects-it).** |
 | **2.13.2** | A request keeps its [scoped services](#masteraddscopedname-class), such as its database context, until its work is done, also when the browser leaves early or the action answers first and goes on working. `config/load.js` may be async. |
 | **2.13.1** | JSON and text bodies arrive whole when the network cuts them inside a character, such as an umlaut or an emoji. The signature check of a webhook relies on that. |
 | **2.13.0** | **Security:** nothing of a request is shared with another. `obj.temp` exists, one for each request, and `redirectToAction()` works. Removed, because every request shared them: `master.tempdata` (use `obj.temp`), `master.router.currentRoute` (use `obj.currentRoute`), `csp.currentNonce` (use `csp.getNonce()`). |
@@ -236,8 +237,7 @@ master.session.init({
   maxAge: 3600000,
   httpOnly: true,
   secure: true,
-  sameSite: 'lax',
-  regenerateInterval: Infinity   // see Sessions
+  sameSite: 'lax'
 });
 
 // Loads the files of the middleware/ folder
@@ -263,7 +263,7 @@ If you're upgrading from `2.0.0`–`2.0.3`, several defaults changed for securit
 - **If you want a different static directory:** set `master.staticRoot = path.join(master.root, 'assets')` before `master.setupServer()`. Set later, it has no effect.
 - **Do not set `master.staticRoot` to the app's own folder.** That publishes your source code again.
 
-Files and folders whose name starts with a dot are not served (except `.well-known`), nor are symbolic links. When no file matches, the request goes on to the router. The file types come from `master.router.addMimeList()`; without that call files answer `500`. See [Static File Serving](#static-file-serving-v204).
+Files and folders whose name starts with a dot are not served (except `.well-known`), nor are symbolic links. When no file matches, the request goes on to the router. The usual file types are known; `master.router.addMimeList()` adds others. See [Static File Serving](#static-file-serving-v204).
 
 ### 2. Reverse-proxy headers — no longer trusted by default
 
@@ -576,6 +576,7 @@ router.resources('posts');
 
 // Generates:
 // GET    /posts           -> posts#index
+// GET    /posts/new       -> posts#new
 // POST   /posts           -> posts#create
 // GET    /posts/:id       -> posts#show
 // GET    /posts/:id/edit  -> posts#edit
@@ -583,7 +584,7 @@ router.resources('posts');
 // DELETE /posts/:id       -> posts#destroy
 ```
 
-In 2.13.2 `resources()` does not make `/posts/new`: that address reaches `posts#show` with the id `new`. Add the route yourself, before `resources()`, when you need it. The `resources()` of a [route group](docs/MINIMAL_APIS_AND_TESTING.md) does make it.
+`{ only: [...] }` and `{ except: [...] }` choose which of the seven routes exist. An API without forms leaves out the two for pages: `router.resources('posts', { except: ['new', 'edit'] })`. Without the route `new`, `/posts/new` reaches `posts#show` with the id `new`.
 
 #### Route Constraints
 
@@ -642,7 +643,7 @@ class UsersController {
 export default UsersController;
 ```
 
-The framework adds its own methods to each controller. They replace an action with the same name, so do not call an action `close`, `file`, `created`, `accepted`, `conflict`, `problem`, `challenge`, `next` or like another method of this page. When an action returns a value and sent no answer, the value is sent as JSON.
+The framework adds its own methods to each controller. Your action wins when it has the name of one, such as `close`, `file`, `created` or `validate`. In that controller `this.created()` is then your action and no longer the method of this page. A name that starts with `_` belongs to the framework. A framework method is not an action: a route to one that your controller does not have itself answers `500`, "action not found". When an action returns a value and sent no answer, the value is sent as JSON.
 
 ### Controller API
 
@@ -697,10 +698,9 @@ Redirect to another path.
 ```javascript
 this.redirectTo('/users');
 this.redirectTo('/users/123');
-this.redirectTo('/?');          // the start page
+this.redirectTo('/');           // the start page
 ```
 
-- In 2.13.2 `redirectTo('/')` sends an empty address. Write `'/?'` for the start page.
 - Do not pass an address that came from the visitor, such as a `returnTo` parameter. Compare it with your own paths first, see [security/README.md](security/README.md).
 
 #### `this.redirectBack(fallback = '/')`
@@ -772,7 +772,7 @@ class UsersController {
             this.next();
         });
 
-        // Run after the 'update' action, when it calls this.next()
+        // Run after the 'update' action
         this.afterAction(['update'], function(obj) {
             console.log('User saved');
         });
@@ -785,17 +785,16 @@ class UsersController {
     update(obj) {
         // ... update user ...
         this.redirectTo('/users');
-        this.next(); // runs afterAction
     }
 }
 ```
 
 **Methods:**
 - `this.beforeAction(actionList, callback)` - Run before specific actions. Call `this.next()` to go on, or answer.
-- `this.afterAction(actionList, callback)` - Run after specific actions, only when the action calls `this.next()`.
-- `this.next()` - Continue from beforeAction to the action, and from the action to afterAction.
+- `this.afterAction(actionList, callback)` - Run after specific actions, once the action has ended without an error.
+- `this.next()` - Continue from a `beforeAction` to the next one, and from the last one to the action.
 
-Put all checks of an action into **one** `beforeAction`. In 2.13.2 several filters for the same action do not wait for each other. A filter has 5 seconds.
+Several filters for one action run in the order in which you added them, one after the other. A filter that answers, or does not call `this.next()`, ends the request: neither the next filter nor the action runs. Call `next()` at the end of a filter, after its checks. A filter has 5 seconds.
 
 ---
 
@@ -842,7 +841,7 @@ class UsersController {
 }
 ```
 
-In 2.13.2 each `add()`, `clear()` and `clearAll()` also writes a line with the level `ERROR` to the log, although nothing is wrong. [`this.state`](#use-cases) does the same job without it.
+`add(name, undefined)` throws. Use `null` for "no value". [`this.state`](#use-cases) is a plain object for the same job.
 
 ### API Reference
 
@@ -1235,7 +1234,7 @@ class UsersController {
 ```
 
 ### `master.addTransient(name, Class)`
-New instance every time it's accessed. In 2.13.2 a transient service is on the request object (`obj.email`), not on `this`.
+New instance every time it's accessed, as `this.email` or `obj.email`.
 
 ```javascript
 class EmailService {
@@ -1467,10 +1466,10 @@ master.cors.init({
   - `false` - No CORS headers
 
 - `methods`: Array of allowed HTTP methods
-- `allowedHeaders`: Array or string with the request headers that a page may send. Name them: `true` sends `*`, which browsers ignore for requests with cookies and for `Authorization`
+- `allowedHeaders`: Array or string with the request headers that a page may send. `true` allows those the browser asks for
 - `exposeHeaders`: Array of response headers that a page may read
 - `credentials`: `true` to allow cookies and `Authorization`. Needs a list of origins
-- `maxAge`: Has no effect in 2.13.2, because the header gets a wrong name
+- `maxAge`: Seconds for which a browser remembers the answer to a preflight request. After you allow less, a browser may use the old answer for that long. Browsers have a limit of their own, two hours in Chrome
 
 **What it does and does not do:**
 - Every `OPTIONS` request is answered with `204`.
@@ -1512,13 +1511,13 @@ master.session.init({
     httpOnly: true,                  // JavaScript cannot read the cookie
     secure: isProduction,            // over HTTPS only
     sameSite: 'lax',                 // 'strict' also signs people out who follow a link from an email
-    rolling: true,                   // each request extends the session
-    regenerateInterval: Infinity     // see below
+    rolling: true                    // each request extends the session
 });
 ```
 
 - **Sessions are in the memory of one process.** A restart ends them, and a second process does not know them. There is no option for another store. For sign-ins use the [cookie scheme](docs/AUTHENTICATION.md), which needs none.
-- **Set `regenerateInterval: Infinity`.** The default changes the id every hour. In 2.13.2 the old id is invalid at once, and a page that sends two requests at that moment loses its session. Change the id with `regenerate()` when somebody signs in.
+- **Change the id with `regenerate()` when somebody signs in.** The old id is invalid at once.
+- The id also changes by itself every hour (`regenerateInterval`). The old one works for 30 more seconds, for requests that were already on their way. CSRF tokens belong to an id: one that was handed out before the change is refused after it. With CSRF tokens in pages that stay open, set `regenerateInterval: Infinity`.
 - `secure` is on by default. Over plain HTTP a session then does not survive a request, so set it to `false` in development.
 
 All options are in [security/README.md](security/README.md#sessions).
@@ -1608,13 +1607,12 @@ master.session.clearAllSessions();
 
 #### Environment-Specific Best Practices
 
-`master.session.getBestPractices('production' | 'development')` returns a set of options. It turns `useFingerprint` on, which signs people out when their address changes, and changes the id by time. Overwrite both:
+`master.session.getBestPractices('production' | 'development')` returns a set of options. It turns `useFingerprint` on, which signs people out when their address changes. Overwrite that:
 
 ```javascript
 master.session.init({
     ...master.session.getBestPractices('production'),
-    useFingerprint: false,
-    regenerateInterval: Infinity
+    useFingerprint: false
 });
 ```
 
@@ -1622,7 +1620,7 @@ master.session.init({
 
 ## Security
 
-The short way through this part is [docs/SECURITY-QUICKSTART.md](docs/SECURITY-QUICKSTART.md): headers, CSRF check, sessions and limits for a new app, step by step. [security/README.md](security/README.md) has every option, and says what does not work in 2.13.2 and what to use for it.
+The short way through this part is [docs/SECURITY-QUICKSTART.md](docs/SECURITY-QUICKSTART.md): headers, CSRF check, sessions and limits for a new app, step by step. [security/README.md](security/README.md) has every option, and says what each part does not do.
 
 ### Security Headers
 
@@ -1651,8 +1649,7 @@ import { pipelineRateLimit } from 'mastercontroller/security/SecurityMiddleware.
 
 master.pipeline.use(pipelineRateLimit({
     rateLimitWindow: 60000,                  // 1 minute
-    rateLimitMax: 100,                       // 100 requests of one address per window
-    trustedProxies: ['127.0.0.1', '::1']     // behind a proxy: its addresses
+    rateLimitMax: 100                        // 100 requests of one address per window
 }));
 ```
 
@@ -1662,8 +1659,8 @@ master.pipeline.use(pipelineRateLimit({
 - `X-RateLimit-Reset` - When the limit resets
 - `Retry-After` - Seconds until retry (when blocked)
 
-- **Use it once per app.** All limiters of a process share one counter for each address.
-- Behind a proxy, `trustedProxies` must name the addresses of the proxy, whole ones only. Without it all visitors share one limit.
+- Each limiter counts for itself: one for the whole site and a stricter one for `/login` do not disturb each other.
+- Behind a proxy, set [`master.trustedProxies`](#reverse-proxy-configuration-v204). Without it all visitors share one limit.
 - Each process counts for itself.
 
 ### CSRF Protection
@@ -1784,7 +1781,7 @@ Without any setting, a request has at most:
 - **100 MB in all files together**
 - 1,000 form fields with 20 MB together
 
-Empty files are refused. A request over one of these limits is answered with `500`, and the action does not run.
+A request over one of these limits is answered with `413`, and the action does not run. Empty files are refused with `400`.
 
 #### Request Body Size Limits
 
@@ -1801,12 +1798,11 @@ master.request.init({
     },
     maxBodySize: 1024 * 1024,                     // forms without files (default 10 MB)
     maxJsonSize: 2 * 1024 * 1024,                 // JSON (default 1 MB)
-    maxTextSize: 1024 * 1024                      // text/html (default 1 MB)
+    maxTextSize: 1024 * 1024                      // text/plain and text/html (default 1 MB)
 });
 ```
 
-- When a form, JSON or HTML body is over its limit, the connection is closed without an answer.
-- `text/plain` always has a limit of 1 MB; `maxTextSize` does not change it in 2.13.2.
+- A body over its limit is answered with `413` and the code `MC_REQ_BODY_TOO_LARGE`, before the action runs. An upload has the code `MC_REQ_UPLOAD_REFUSED`.
 - Multipart options are those of [formidable](https://github.com/node-formidable/formidable) 3.
 - With `disableFormidableMultipartFormData: true` the framework leaves uploads alone, and your action reads `obj.request` itself.
 
@@ -1883,9 +1879,9 @@ master.request.init({
 
 #### Delete Temporary Files
 
-Uploaded files stay in the temp folder until you delete them. `await master.request.deleteFileBuffer(file.filepath)` in a `finally` block, as above, does it. It never throws; when the file cannot be deleted, it writes a log entry. (In 2.13.2 it writes one with the level `ERROR` and the code `MC_REQ_FILE_DELETED` when all went well, too.)
+Uploaded files stay in the temp folder until you delete them. `await master.request.deleteFileBuffer(file.filepath)` in a `finally` block, as above, does it. It never throws; when the file cannot be deleted, it writes a log entry. The files of a refused upload are deleted for you.
 
-Set an `uploadDir` of your own and delete old files in it regularly: after a refused upload one can be left.
+Set an `uploadDir` of your own and delete old files in it regularly: when the process ends during an upload, its files stay.
 
 ---
 
@@ -1948,7 +1944,7 @@ master.pipeline.map('/_metrics', (metrics) => {
 });
 ```
 
-The package also has `PrometheusExporter.js`, which serves `/_metrics` with one line. In 2.13.2 its numbers for requests are wrong for `async` actions: it takes the time and the status before the action has finished. Metrics of your own, the names, and the other monitoring modules are in [monitoring/README.md](monitoring/README.md); the configuration of Prometheus is in [DEPLOYMENT.md](DEPLOYMENT.md#metrics).
+The package also has `PrometheusExporter.js`, which serves `/_metrics` with one line, with the number, status and time of the requests. Metrics of your own, the names, and the other monitoring modules are in [monitoring/README.md](monitoring/README.md); the configuration of Prometheus is in [DEPLOYMENT.md](DEPLOYMENT.md#metrics).
 
 ---
 
@@ -1970,7 +1966,7 @@ master.cache.use(new RedisCacheStore(redis));
 
 See [docs/CACHING.md](docs/CACHING.md).
 
-Sessions, CSRF tokens and rate limits stay in the memory of each process. The package also contains three Redis classes for them. **Do not use them in 2.13.2**: they do not replace those parts. More about them is in [security/README.md](security/README.md#redis-adapters). What to do with several processes instead:
+Sessions, CSRF tokens and rate limits stay in the memory of each process. The package contains three Redis classes for them, described in [security/README.md](security/README.md#redis-adapters). What to do with several processes:
 
 ### Redis Session Store
 
@@ -1978,11 +1974,20 @@ Sessions, CSRF tokens and rate limits stay in the memory of each process. The pa
 
 ### Redis Rate Limiter
 
-Set the limits in the proxy, where they hold for all processes: see [Nginx and HAProxy](DEPLOYMENT.md#nginx).
+One limit for all processes together:
+
+```javascript
+import { RedisRateLimiter } from 'mastercontroller/security/adapters/RedisRateLimiter.js';
+
+const limiter = new RedisRateLimiter(redis, { points: 100, duration: 60 });      // 100 requests of one address in 60 seconds
+master.pipeline.use(limiter.middleware());
+```
+
+While Redis cannot be reached, it lets every request through. A limit in the proxy also holds for all processes: see [Nginx and HAProxy](DEPLOYMENT.md#nginx).
 
 ### Redis CSRF Store
 
-A CSRF token belongs to a session. Let the load balancer send each visitor always to the same process, as for sessions.
+A CSRF token belongs to a session, and `master.session` is in one process. Let the load balancer send each visitor always to the same process; then you need no store for the tokens.
 
 The whole table, with background services and Socket.IO, is in [DEPLOYMENT.md](DEPLOYMENT.md#several-processes).
 
@@ -2003,23 +2008,15 @@ master.staticRoot = path.join(master.root, 'assets');
 
 const server = master.setupServer('http');
 
-// Needed: the types of the files that you serve
+// Optional: more file types, or another type for a known ending
 master.router.addMimeList({
     html: 'text/html; charset=utf-8',
-    css: 'text/css; charset=utf-8',
-    js: 'text/javascript; charset=utf-8',
-    json: 'application/json; charset=utf-8',
     txt: 'text/plain; charset=utf-8',
-    svg: 'image/svg+xml',
-    png: 'image/png',
-    jpg: 'image/jpeg',
-    webp: 'image/webp',
-    ico: 'image/x-icon',
-    woff2: 'font/woff2'
+    glb: 'model/gltf-binary'
 });
 ```
 
-- **Call `addMimeList()`.** Without it files answer `500` in 2.13.2. It replaces the whole list. A file with an ending that is not in it is sent as `application/octet-stream`, and the browser downloads it.
+- The usual types for pages, pictures, fonts, sound, video and documents are known. `addMimeList()` adds to them. A file with an unknown ending is sent as `application/octet-stream`, and the browser downloads it.
 - Files and folders whose name starts with a dot are not served, except `.well-known`. Symbolic links are not followed.
 - When there is no such file, the request goes on to the router. So `/users/foo.json` can be a route.
 - Files are answered before your middleware runs: no headers, no CORS and no sign-in check from there. Files that not everybody may see belong in another folder, see [below](#manual-cache-control).
@@ -2061,7 +2058,7 @@ To keep the answers of actions, use the output cache: [docs/CACHING.md](docs/CAC
 
 ## File Conversion & Binary Data
 
-Use Node.js for this. (Older texts name `master.tools.fileToBase64()` and similar methods. `master.tools` does not exist in 2.13.2.)
+Use Node.js for this. (Older texts name `master.tools.fileToBase64()` and similar methods. `master.tools` does not exist any more.)
 
 ### File to Base64
 
@@ -2338,8 +2335,6 @@ The app can serve HTTPS itself, or a proxy such as Nginx does it. Most productio
 - Certificates that are read again when they change, when they come from the environment file
 - A redirect from HTTP and the header `Strict-Transport-Security` (HSTS)
 
-Always set `ALPNProtocols: ['http/1.1']`, as in the examples. Without it the server offers HTTP/2, a browser chooses that, and the connection fails.
-
 ---
 
 ## Quick Start: HTTPS in 5 Minutes
@@ -2365,8 +2360,7 @@ master.environmentType = process.env.NODE_ENV || 'development';
 
 const server = master.setupServer('https', {
     key: fs.readFileSync('./certs/key.pem'),
-    cert: fs.readFileSync('./certs/cert.pem'),
-    ALPNProtocols: ['http/1.1']
+    cert: fs.readFileSync('./certs/cert.pem')
 });
 
 await master.startMVC('app');
@@ -2412,8 +2406,7 @@ master.environmentType = process.env.NODE_ENV || 'production';
 
 const server = master.setupServer('https', {
     key: fs.readFileSync('/etc/letsencrypt/live/example.com/privkey.pem'),
-    cert: fs.readFileSync('/etc/letsencrypt/live/example.com/fullchain.pem'),
-    ALPNProtocols: ['http/1.1']
+    cert: fs.readFileSync('/etc/letsencrypt/live/example.com/fullchain.pem')
 });
 
 // Browsers use only HTTPS for this site from now on, see HSTS below
@@ -2446,8 +2439,7 @@ The same `server.js`, with the files that you got. `cert` must contain your cert
 ```javascript
 const server = master.setupServer('https', {
     key: fs.readFileSync('/etc/ssl/site/key.pem'),
-    cert: fs.readFileSync('/etc/ssl/site/fullchain.pem'),
-    ALPNProtocols: ['http/1.1']
+    cert: fs.readFileSync('/etc/ssl/site/fullchain.pem')
 });
 ```
 
@@ -2535,11 +2527,8 @@ master.trustedProxies = [
 
 const server = master.setupServer('http');
 
-// The rate limiter has a list of its own, with whole addresses only
-master.pipeline.use(pipelineRateLimit({
-    rateLimitMax: 100,
-    trustedProxies: ['127.0.0.1', '::1']
-}));
+// The rate limiter uses this list
+master.pipeline.use(pipelineRateLimit({ rateLimitMax: 100 }));
 ```
 
 Name only addresses from which no visitor connects directly.
@@ -2552,7 +2541,7 @@ master.getClientIp(req)       // real client IP (honors X-Forwarded-For only fro
 master.isTrustedProxy(peer)   // true if peer IP is in trustedProxies
 ```
 
-Use these, and do not read the headers yourself. Do not use `this.isSecure()` and `this.requireHTTPS()` of controllers in 2.13.2. The redirect to HTTPS is part of [SecurityEnforcement](security/README.md#securityenforcement).
+Use these, and do not read the headers yourself. In a controller, `this.isSecure()` answers the same, and `this.requireHTTPS()` redirects a plain request to `server.hostname` of the environment file and returns `false`: `if (!this.requireHTTPS()) return;`. For the whole app the redirect is part of [SecurityEnforcement](security/README.md#securityenforcement).
 
 ### nginx example
 
@@ -2729,7 +2718,6 @@ const contexts = {
 
 const server = master.setupServer('https', {
     ...read('example.com'),                                   // for all other names
-    ALPNProtocols: ['http/1.1'],
     SNICallback: (servername, cb) => cb(null, contexts[servername] ?? null)
 });
 ```
@@ -2812,10 +2800,6 @@ sudo certbot renew
 
 With a self-signed certificate this is normal. In production check that the certificate is for this host name and that `cert` is `fullchain.pem`.
 
-#### HTTPS connections fail although the certificate is right
-
-`ALPNProtocols: ['http/1.1']` is missing, in the environment file `"alpnProtocols": ["http/1.1"]`.
-
 #### Browser keeps redirecting between HTTP and HTTPS (Loop)
 
 The app does not know that the visitor came over HTTPS. Set `master.trustedProxies` before `setupServer()`, and check that the proxy sends `X-Forwarded-Proto`: see [Reverse Proxy Configuration](#reverse-proxy-configuration-v204).
@@ -2851,7 +2835,6 @@ Certificates, HSTS and the TLS version can stand in `config/environments/env.pro
 const server = master.setupServer('https', {
     key: fs.readFileSync('/etc/ssl/site/key.pem'),
     cert: fs.readFileSync('/etc/ssl/site/fullchain.pem'),
-    ALPNProtocols: ['http/1.1'],
     minVersion: 'TLSv1.2'  // the default is TLS 1.3; this also lets older clients in
 });
 ```
@@ -2934,7 +2917,7 @@ Set these before `setupServer()`, except the two that you only read.
 - `router.group(prefix, options, configure)` - Routes with the same prefix and options
 - `master.map.get(path, handler, options)` - Route without a controller; also `post`, `put`, `patch`, `delete`
 - `master.urlFor(name, params)` - Path of a named route
-- `master.router.addMimeList(mimes)` - Set the types of static files; replaces the list
+- `master.router.addMimeList(mimes)` - Add types of static files, or change one
 - `master.router.findMimeType(ext)` - Get MIME type for extension
 
 ### CORS
@@ -3006,8 +2989,8 @@ The full list is in [DEPLOYMENT.md](DEPLOYMENT.md#checklist).
 ### Security Documentation
 
 - [Security Quick Start](docs/SECURITY-QUICKSTART.md) - Security for a new app, step by step
-- [Security Audit - Action System](docs/SECURITY-AUDIT-ACTION-SYSTEM.md) - Audit of controllers and filters from an older version, with the state in 2.13.2
-- [Security Audit - HTTPS](docs/SECURITY-AUDIT-HTTPS.md) - Audit of HTTPS from an older version, with the state in 2.13.2
+- [Security Audit - Action System](docs/SECURITY-AUDIT-ACTION-SYSTEM.md) - Audit of controllers and filters from an older version, with the state in 2.14.0
+- [Security Audit - HTTPS](docs/SECURITY-AUDIT-HTTPS.md) - Audit of HTTPS from an older version, with the state in 2.14.0
 
 ### Feature Documentation
 

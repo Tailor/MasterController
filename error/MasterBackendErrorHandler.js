@@ -8,6 +8,7 @@ import { MasterControllerError } from './MasterErrorHandler.js';
 import { logger } from './MasterErrorLogger.js';
 import path from 'node:path';
 import fs from 'node:fs';
+import { STATUS_CODES } from 'node:http';
 
 /**
  * HTML-escape user-controlled values before interpolating into error pages.
@@ -565,11 +566,11 @@ function handleControllerError(error, controllerName, actionName, requestPath, r
     details += `\n\nRoute Definition:\n  Path: ${routeDef.path}\n  Controller: ${routeDef.toController}#${routeDef.toAction}\n  Method: ${routeDef.type.toUpperCase()}`;
   }
 
+  // The router marks what it did not find. Anything else, whatever its text says, comes from the action.
+  const notFound = error.code === 'MC_ERR_CONTROLLER_NOT_FOUND' || error.code === 'MC_ERR_ACTION_NOT_FOUND';
   const mcError = new MasterControllerError({
-    code: error.message && error.message.includes('not found') ? 'MC_ERR_CONTROLLER_NOT_FOUND' : 'MC_ERR_CONTROLLER_EXCEPTION',
-    message: error.message && error.message.includes('not found')
-      ? `Controller not found: ${controllerName}Controller`
-      : `Controller action threw an error: ${error.message}`,
+    code: notFound ? error.code : 'MC_ERR_CONTROLLER_EXCEPTION',
+    message: notFound ? error.message : `Controller action threw an error: ${error.message}`,
     file: `app/controllers/${controllerName}Controller.js`,
     details: details,
     originalError: error,
@@ -786,7 +787,7 @@ function sendErrorResponse(response, error, requestPath, request = null) {
     try {
       const body = {
         type: problemTypeFor(httpCode),
-        title: httpCode === 404 ? 'Not Found' : (httpCode === 405 ? 'Method Not Allowed' : 'Internal Server Error'),
+        title: STATUS_CODES[httpCode] || 'Internal Server Error',
         status: httpCode,
         instance: '/' + String(requestPath || '').replace(/^\/+/, ''),
       };

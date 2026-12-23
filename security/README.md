@@ -59,7 +59,7 @@ rate limit and no redirect to HTTPS. Set those in the proxy, or serve the page f
 ```javascript
 import SecurityEnforcement from 'mastercontroller/security/SecurityEnforcement.js';
 
-master.session.init({ secure: true, sameSite: 'lax', regenerateInterval: Infinity });       // first: the CSRF check needs a session
+master.session.init({ secure: true, sameSite: 'lax', regenerateInterval: Infinity });       // first: the CSRF check needs a session and its id
 master.pipeline.use(SecurityEnforcement.middleware(SecurityEnforcement.init({
     csrf: true,
     csrfExcludePaths: ['/api/webhook'],
@@ -75,7 +75,7 @@ master.pipeline.use(SecurityEnforcement.middleware(SecurityEnforcement.init({
 | `csrfExcludePaths` | `['/api/webhook']` | Paths without that check, each with everything below it. |
 | `sanitizeInputs` | `true` | Runs `sanitizeUserHTML()` over every text of the form, the JSON body, the raw body and the query. |
 
-`sanitizeInputs` is better off. It changes what people typed (`pa<ss>word` becomes `paword`), it breaks the signature check of a webhook, and it is no reliable protection, see [HTML from visitors](#html-from-visitors).
+`sanitizeInputs` is better off. It changes what people typed (`pa<ss>word` becomes `paword`) and it breaks the signature check of a webhook. Escape a text where you write it into a page instead, see [HTML from visitors](#html-from-visitors).
 
 It also sets these headers: `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, `X-XSS-Protection`, `Referrer-Policy`, `Permissions-Policy` and `Content-Security-Policy: default-src 'self'`.
 
@@ -113,8 +113,10 @@ master.pipeline.use(pipelineCsrf());
 
 A refused request gets `403` with `{ error, message }`. `sameSite: 'lax'` or `'strict'` on the cookies is a second protection, not a replacement.
 
-`validateCSRFToken(token, sessionId)` checks one by hand and answers `{ valid, reason }`; it uses the token up. The methods `this.generateCSRFToken()` and
-`this.validateCSRF()` of controllers do not work in 2.13.2.
+In a controller, `this.generateCSRFToken()` gives a token for the visitor's session, and `this.validateCSRF()` answers `true` or `false` for the request being served. It reads the header, the field `_csrf` of any form or JSON body,
+and the query. Use it for single actions, without one of the middlewares above: a token is good for one check. `validateCSRFToken(token, sessionId)` checks a token by hand and answers `{ valid, reason }`.
+
+A token stops working when the id of its session changes. That is why the examples set `regenerateInterval: Infinity`, see [Sessions](#sessions).
 
 ## Rate limiting
 
@@ -124,8 +126,7 @@ import { pipelineRateLimit } from 'mastercontroller/security/SecurityMiddleware.
 master.pipeline.map('/login', (login) => {
     login.use(pipelineRateLimit({
         rateLimitWindow: 60_000,                    // one minute
-        rateLimitMax: 5,                            // requests in that time
-        trustedProxies: master.trustedProxies       // needed behind a proxy
+        rateLimitMax: 5                             // requests in that time
     }));
 });
 ```
@@ -136,15 +137,23 @@ master.pipeline.map('/login', (login) => {
 | `rateLimitMax` | `100` | Requests of one address in that time |
 | `blockMaxMs` | 24 hours | Longest time an address is blocked |
 | `rateLimitStoreMax` | `10000` | Addresses to remember; the oldest is forgotten first |
-| `trustedProxies` | `[]` | Addresses of proxies whose `X-Forwarded-For` counts. Whole addresses only, no networks such as `10.0.0.0/8`. |
+| `trustedProxies` | `master.trustedProxies` | Addresses of proxies whose `X-Forwarded-For` counts. A list of its own here has whole addresses only, no networks such as `10.0.0.0/8`. |
+| `name` | a number | Stands in the log, so that you see which limit it was |
 
 Answers have `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`. Above the limit the client gets `429` with `Retry-After`, and is blocked for one window; each further time the block is twice as long.
 
+Each limiter counts for itself, so a general limit and a stricter one for `/login` can stand side by side. `const limit = pipelineRateLimit({ … })` also has `limit.limiter.clearRateLimit(identity)` and `getRateLimitStatus(identity)`; the identity is `ip:` and the address.
+
+For a single action there is `this.checkRateLimit()`, with a count of its own for each action. `key` counts by something else than the address:
+
+```javascript
+if (!this.checkRateLimit({ max: 5, window: 60_000, key: email })) return this.returnError(429, 'Too many attempts');
+```
+
 Know these limits:
 
-- **Use it once per app.** All limiters of a process share one counter for each address. With a general limit of 100 and a sign-in limit of 5, five page views are enough to block the first sign-in.
-- The option `trustedProxies` must be passed; the limiter does not read `master.trustedProxies` by itself. Without it, all visitors behind the proxy share one limit.
-- Each process counts for itself.
+- Behind a proxy, `master.trustedProxies` must name it. Otherwise all visitors share one limit.
+- Each process counts for itself. For one count, see [Redis adapters](#redis-adapters).
 - It counts addresses, not accounts. Against guessing the password of one account, count failed attempts for each account in your database.
 
 For limits on the whole site, use the proxy: see [Nginx and HAProxy](../DEPLOYMENT.md#nginx).
@@ -156,8 +165,7 @@ master.session.init({
     secure: master.environmentType === 'production',
     sameSite: 'lax',
     maxAge: 8 * 60 * 60 * 1000,                     // eight hours without a request
-    absoluteMaxAge: 7 * 24 * 60 * 60 * 1000,        // a week at most
-    regenerateInterval: Infinity
+    absoluteMaxAge: 7 * 24 * 60 * 60 * 1000         // a week at most
 });
 ```
 
@@ -173,7 +181,7 @@ master.session.init({
 | `httpOnly` | `true` | JavaScript cannot read the cookie. |
 | `sameSite` | `'strict'` | With `'strict'`, somebody who follows a link from an email arrives without a session. `'lax'` allows that. |
 | `domain`, `path` | none, `'/'` | |
-| `regenerateInterval` | 1 hour | Changes the id by time. **Set `Infinity`**: in 2.13.2 the old id is invalid at once, and a page that sends two requests at that moment loses its session. |
+| `regenerateInterval` | 1 hour | Changes the id by time. The old id opens the same session for 30 more seconds, for requests that were already on their way. A CSRF token from before the change is refused after it: set `Infinity` when pages with tokens stay open for long. |
 | `useFingerprint` | `false` | Ends a session when the browser, its language or the address changes. Phones change their address often. |
 | `sessionStoreMax` | `100000` | Sessions to keep; the oldest are dropped first |
 
@@ -184,10 +192,10 @@ master.session.init({
 - Every visitor without a cookie gets a session, search engines too. The answer carries `Set-Cookie`, so it is not stored by the [output cache](../docs/CACHING.md#output-cache).
 
 Other methods: `touch(id)`, `getSession(id)`, `getSessionCount()`, `clearAllSessions()`, and `getBestPractices('production' | 'development')`, which returns a set of options. That set turns `useFingerprint` on and
-changes the id every 15 minutes: overwrite both.
+changes the id every 15 minutes. Overwrite the first; the second only matters for [CSRF tokens](#csrf).
 
 ```javascript
-master.session.init({ ...master.session.getBestPractices('production'), useFingerprint: false, regenerateInterval: Infinity });
+master.session.init({ ...master.session.getBestPractices('production'), useFingerprint: false });
 ```
 
 ## Cookies
@@ -248,13 +256,13 @@ this.returnView({ nonce: policy.getNonce() });      // in an action
 | Option | Default | Meaning |
 |---|---|---|
 | `directives` | `{}` | Added to the preset; a directive replaces the preset's one of the same name |
-| `preset` | by `NODE_ENV` | `'production-cdn'` also allows jsDelivr, unpkg and Google Fonts. No other value has an effect. |
+| `preset` | by `NODE_ENV` | `'production'`, `'production-cdn'` (also allows jsDelivr, unpkg and Google Fonts) or `'development'`. Another value throws. |
 | `useNonce` | `false` | |
 | `reportOnly` | `false` | The browser only reports violations. Good for trying a policy on a running site. |
 | `reportUri` | none | Address for those reports |
 
-The preset depends on `NODE_ENV`, not on `master.environmentType`. Set `NODE_ENV=production` on the server, also when you use
-`createProductionCSP()`: without it you get the looser rules for development. Check the header that production really sends with `curl -I`.
+Without `preset` it depends on `NODE_ENV`, not on `master.environmentType`: anything but `production` gives the looser rules for development. `createProductionCSP()` and the other two below always have the preset of their name.
+Check the header that production really sends with `curl -I`.
 
 More sources can be added one by one: `policy.addSource('script-src', 'https://js.example.com')`, `removeSource`, `setDirective`, `removeDirective`. There are shortcuts for `allowStripe()`, `allowGoogleAnalytics()` and `allowSentry()`.
 `allowInlineScripts()` and `allowEval()` give up most of the protection.
@@ -290,9 +298,9 @@ name.value;                                                       // without spa
 
 Each answers `{ valid: true, value }` or `{ valid: false, error: { code, message, context } }`. `error.context` contains the input: do not send it back.
 
-`validateRequestBody(body, schema)` and `validateRouteParams(params, schema)` check several values, but do not notice a missing field.
+`validateRequestBody(body, schema)` and `validateRouteParams(params, schema)` check several values; a field with `required: true` that is missing or empty is an error with the code `REQUIRED`. `this.validateRequest(schema)` does it with the body of the request.
 
-**SQL.** Only parameters protect a query: `db.query('SELECT * FROM users WHERE id = ?', [id])`, or an ORM. `sanitizeSQL()` and `detectSQLInjection()` are no replacement, and they refuse a name such as `O'Brien`.
+**SQL.** Only parameters protect a query: `db.query('SELECT * FROM users WHERE id = ?', [id])`, or an ORM. `sanitizeSQL()` and `detectSQLInjection()` look for known patterns and are no replacement.
 
 **File names from visitors.** Make the name yourself, for example with `crypto.randomUUID()`, and keep the original one in the database only. If you must open a file by its name, compare the folder with its separator:
 
@@ -304,18 +312,16 @@ const file = path.resolve(folder, name);
 if (!file.startsWith(folder + path.sep)) return this.notFound();
 ```
 
-Do not use `sanitizeFilePath()` for this in 2.13.2.
+`sanitizeFilePath(name, { basePath: folder })` does that comparison too, and answers `{ valid, value }` with the whole path.
 
-**Route parameters** are changed by the router: see [Values from the route](../docs/MODEL_BINDING.md#values-from-the-route).
+**Route parameters** arrive decoded and otherwise as the visitor sent them, with quotes, `<` and `>`. Escape them in HTML like any other text. See [Values from the route](../docs/MODEL_BINDING.md#values-from-the-route).
 
 **Redirects to an address from the request**, such as `?returnUrl=`: check first that it is a path of your own site. `this.redirectTo()` does not do that for you:
 
 ```javascript
 const target = obj.params.query.returnUrl;
-this.redirectTo(typeof target === 'string' && /^\/(?![\/\\])/.test(target) ? target : '/start');
+this.redirectTo(typeof target === 'string' && /^\/(?![\/\\])/.test(target) ? target : '/');
 ```
-
-(In 2.13.2 `this.redirectTo('/')` sends an empty address. Redirect to the start page with `'/?'` or with a path of its own.)
 
 ## HTML from visitors
 
@@ -327,10 +333,10 @@ import { escapeHTML } from 'mastercontroller/security/MasterSanitizer.js';
 escapeHTML('<b>Tom</b>');      // &lt;b&gt;Tom&lt;&#x2F;b&gt;
 ```
 
-If a field may contain HTML, such as the text of an editor, it needs a sanitizer that really parses HTML, for example the npm packages `sanitize-html` or `dompurify`. **Do not use `sanitizeUserHTML()` of this module for that:** it
-works with text patterns, and those cannot make HTML from a stranger safe.
+If a field may contain HTML, such as the text of an editor, clean it before you save it. `sanitizeUserHTML(html)` of this module reads the text tag by tag and writes it again from what it understood: a short list of tags and attributes for text,
+links, lists, tables and pictures stays, everything else goes. It is not a full HTML parser as a browser has one. For the HTML of an editor that strangers use, prefer a package made for only this and watched by many people, such as `sanitize-html` or `dompurify`.
 
-Clean such a text before you save it, and keep a content security policy as a second protection. `this.sanitizeInput()` and `this.escapeHTML()` in controllers are the same two functions.
+Keep a content security policy as a second protection. `this.sanitizeInput()` and `this.escapeHTML()` in controllers are the same two functions.
 
 ## Event handler names
 
@@ -347,23 +353,40 @@ The framework itself does not call it.
 
 ## Redis adapters
 
-`adapters/` contains three classes for an `ioredis` client. **None of them can take the place of the built-in part in 2.13.2:**
+`adapters/` contains three classes for an `ioredis` client:
 
-| Class | State |
+| Class | What for |
 |---|---|
-| `RedisSessionStore` | Reads and writes session data (`get`, `set`, `update`, `destroy`, `touch`), but `master.session` cannot use it. |
-| `RedisRateLimiter` | Do not use its middleware. Limit requests in the proxy. |
-| `RedisCSRFStore` | Do not use its middleware. `create`, `validate` and `invalidate` work when you call them yourself, as below. |
+| `RedisRateLimiter` | One rate limit for all processes, as middleware or by hand |
+| `RedisCSRFStore` | CSRF tokens that every process accepts, as middleware or by hand |
+| `RedisSessionStore` | Reads and writes session data (`get`, `set`, `update`, `destroy`, `touch`), but `master.session` cannot use it |
 
-What works with several processes instead: [DEPLOYMENT.md](../DEPLOYMENT.md#several-processes).
-
-`RedisCSRFStore` used by hand, in an action that needs a token on every process:
+More about several processes: [DEPLOYMENT.md](../DEPLOYMENT.md#several-processes).
 
 ```javascript
 import Redis from 'ioredis';
+import { RedisRateLimiter } from 'mastercontroller/security/adapters/RedisRateLimiter.js';
+
+const redis = new Redis(process.env.REDIS_URL);
+const signIns = new RedisRateLimiter(redis, { prefix: 'shop:sign-in:', points: 5, duration: 60, blockDuration: 300 });
+
+master.pipeline.map('/login', (login) => login.use(signIns.middleware()));
+```
+
+- `points` requests in `duration` seconds, then `429` with `Retry-After`; with `blockDuration` for that many seconds. Give each limit a `prefix` of its own.
+- It counts the visitor's address, read through `master.trustedProxies`. `middleware({ keyGenerator: (ctx) => … })` counts something else.
+- While Redis cannot be reached, every request is let through, and the log has `MC_RATELIMIT_MIDDLEWARE_ERROR`.
+- By hand: `const { allowed, remaining, resetAt } = await signIns.consume(email)`.
+
+The middleware of `RedisCSRFStore` keeps one token for each session. A write needs it in the header `X-CSRF-Token`, the field `_csrf` or the query `?_csrf=`, otherwise it gets `403`; when Redis cannot be reached, `500`. An action gives the token out with
+`await tokens.get(obj.request.sessionId)`. Sessions are in one process, so with several processes a visitor must reach the same one anyway.
+
+By hand it works without a session, for example with the id of the signed-in user, on every process:
+
+```javascript
 import { RedisCSRFStore } from 'mastercontroller/security/adapters/RedisCSRFStore.js';
 
-const tokens = new RedisCSRFStore(new Redis(process.env.REDIS_URL), { ttl: 3600 });
+const tokens = new RedisCSRFStore(redis, { ttl: 3600 });
 
 const token = await tokens.create(ownerId);                    // when you show the form; ownerId: for example the id of the signed-in user
 const ok = await tokens.validate(ownerId, sentToken);          // when it comes back; ownerId must be a string
@@ -382,7 +405,9 @@ These lines are written by the [error logger](../error/README.md#the-log).
 | `MC_SECURITY_RATE_LIMIT_EXCEEDED` | A request of a blocked address |
 | `MC_SECURITY_HTTPS_REQUIRED` | A plain request in production |
 | `MC_SECURITY_PATH_TRAVERSAL`, `MC_SECURITY_DOTFILE_BLOCKED`, `MC_SECURITY_EXTENSION_BLOCKED`, `MC_SECURITY_SYMLINK_BLOCKED` | A file that is not served |
-| `MC_SECURITY_SQL_INJECTION`, `MC_SECURITY_COMMAND_INJECTION` | A route parameter that looks like an attack. Names with an apostrophe cause it too. |
+
+| `MC_REQ_BODY_TOO_LARGE`, `MC_REQ_UPLOAD_REFUSED` | A body or an upload over its limit, answered with `413` |
+| `MC_FILTER_NO_NEXT` | A `beforeAction` filter neither called `next()` nor answered |
 | `MC_SECURITY_SESSION_INVALID` | An expired session, or one whose fingerprint changed |
 | `MC_SECURITY_SESSION_HIJACK_ATTEMPT` | A session was used from another browser or address (`useFingerprint`) |
 | `MC_SECURITY_SESSION_REGENERATED`, `MC_SECURITY_SESSION_REGENERATED_EXPLICIT` | A new session id, by time or by your code |
@@ -402,4 +427,4 @@ The common problems with tokens, redirects and limits are in the [quick start](.
 
 **`SecurityEnforcement._master accessed before MasterControl initialization`.** A request came before `master.setupServer()`; this happens in tests that call the middleware directly.
 
-Known faults: [audit of the action system](../docs/SECURITY-AUDIT-ACTION-SYSTEM.md#status-on-23-december-2026), [audit of HTTPS](../docs/SECURITY-AUDIT-HTTPS.md#status-on-23-december-2026).
+Older reviews and what became of their findings: [audit of the action system](../docs/SECURITY-AUDIT-ACTION-SYSTEM.md#status-on-23-december-2026), [audit of HTTPS](../docs/SECURITY-AUDIT-HTTPS.md#status-on-23-december-2026).

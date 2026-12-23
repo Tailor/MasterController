@@ -89,6 +89,10 @@ function __assertCookieAttrValue(attrName, value) {
   }
 }
 
+// How long the old id of a session still opens it after the timed change of the id:
+// requests that the browser had already sent carry the old cookie.
+const OLD_ID_GRACE_MS = 30000;
+
 class SessionSecurity {
   constructor(options = {}) {
     this.cookieName = options.cookieName || 'mc_session';
@@ -144,10 +148,11 @@ class SessionSecurity {
       const res = ctx.response;
 
       // Parse session from cookie
-      const sessionId = self._parseCookie(req);
+      const sentId = self._parseCookie(req);
 
-      if (sessionId) {
-        // Load existing session
+      if (sentId) {
+        // Load existing session. An id that was just replaced leads to the new one.
+        const sessionId = self._currentId(sentId);
         const session = sessionStore.get(sessionId);
 
         if (session && self._isSessionValid(session, req)) {
@@ -163,15 +168,13 @@ class SessionSecurity {
             session.lastAccess = Date.now();
 
             // Extend expiry if rolling
-            if (self.rolling) {
-              session.expiry = Date.now() + self.maxAge;
-              self._setCookie(res, sessionId);
-            }
+            if (self.rolling) session.expiry = Date.now() + self.maxAge;
+            if (self.rolling || sessionId !== sentId) self._setCookie(res, sessionId);
           }
         } else {
           // Invalid or expired session
           if (session) {
-            sessionStore.delete(sessionId);
+            self._forget(sentId);
             logger.warn({
               code: 'MC_SECURITY_SESSION_INVALID',
               message: 'Invalid session detected',
@@ -243,6 +246,25 @@ class SessionSecurity {
     }
   }
 
+  /** The id this session has now: follows the ids that were replaced a moment ago. */
+  _currentId(sessionId) {
+    let id = sessionId;
+    for (let old = sessionStore.get(id); old && old.replacedBy; old = sessionStore.get(id)) {
+      if (Date.now() > old.expiry) return sessionId;
+      id = old.replacedBy;
+    }
+    return id;
+  }
+
+  /** Delete a session under this id and under every id that replaced it. */
+  _forget(sessionId) {
+    for (let id = sessionId; id;) {
+      const { replacedBy } = sessionStore.get(id) || {};
+      sessionStore.delete(id);
+      id = replacedBy;
+    }
+  }
+
   /**
    * Rotate the session ID, preserving data. Call this AFTER any
    * authentication state change (login, role escalation, password change)
@@ -256,7 +278,7 @@ class SessionSecurity {
    */
   regenerate(req, res) {
     if (!req || !req.sessionId) return null;
-    const old = sessionStore.get(req.sessionId);
+    const old = sessionStore.get(this._currentId(req.sessionId));
     if (!old) return null;
 
     const newSessionId = this._generateSessionId();
@@ -270,7 +292,8 @@ class SessionSecurity {
       regeneratedAt: Date.now()
     };
 
-    sessionStore.delete(req.sessionId);
+    // No grace here: after a sign-in the old id must open nothing
+    this._forget(req.sessionId);
     sessionStore.set(newSessionId, newSession);
     req.sessionId = newSessionId;
     req.session = newSession.data;
@@ -285,15 +308,16 @@ class SessionSecurity {
 
   /**
    * Regenerate session (prevent session fixation)
-   * Used internally by middleware on a time-based interval.
+   * Used internally by middleware on a time-based interval. The old id leads to the new
+   * one for a moment, so that requests sent together keep the session.
    */
   async _regenerateSession(oldSessionId, oldSession, res, req) {
     const newSessionId = this._generateSessionId();
 
-    // Copy session data to new session
+    // The same data object: a request that still runs under the old id writes to it too
     const newSession = {
       id: newSessionId,
-      data: { ...oldSession.data },
+      data: oldSession.data,
       createdAt: oldSession.createdAt,
       lastAccess: Date.now(),
       expiry: Date.now() + this.maxAge,
@@ -301,8 +325,8 @@ class SessionSecurity {
       regeneratedAt: Date.now()
     };
 
-    // Delete old session
-    sessionStore.delete(oldSessionId);
+    oldSession.replacedBy = newSessionId;
+    oldSession.expiry = Math.min(oldSession.expiry, Date.now() + OLD_ID_GRACE_MS);
 
     // Store new session
     sessionStore.set(newSessionId, newSession);
@@ -330,7 +354,7 @@ class SessionSecurity {
   _saveSession(req) {
     if (!req.sessionId) return;
 
-    const session = sessionStore.get(req.sessionId);
+    const session = sessionStore.get(this._currentId(req.sessionId));
     if (session) {
       session.data = req.session;
       const now = Date.now();
@@ -477,7 +501,7 @@ class SessionSecurity {
    */
   destroySession(req, res) {
     if (req.sessionId) {
-      sessionStore.delete(req.sessionId);
+      this._forget(req.sessionId);
 
       // Clear cookie
       const options = [
@@ -506,7 +530,7 @@ class SessionSecurity {
    * Get session by ID
    */
   getSession(sessionId) {
-    const session = sessionStore.get(sessionId);
+    const session = sessionStore.get(this._currentId(sessionId));
     return session ? session.data : null;
   }
 
@@ -514,7 +538,7 @@ class SessionSecurity {
    * Update session expiry
    */
   touch(sessionId) {
-    const session = sessionStore.get(sessionId);
+    const session = sessionStore.get(this._currentId(sessionId));
     if (session) {
       session.lastAccess = Date.now();
       session.expiry = Date.now() + this.maxAge;
