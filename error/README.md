@@ -108,7 +108,7 @@ When middleware throws, the client gets this, browsers too:
 }
 ```
 
-The log entry has the same `errorId`. `master.pipeline.useError()` answers such errors in another way, see [Timeouts and error handling](../docs/timeout-and-error-handling.md#error-answers). It does not see errors of actions, nor those in a branch of `master.pipeline.map()`: a branch needs a `useError()` of its own.
+The log entry has the same `errorId`. `master.pipeline.useError()` answers such errors in another way, see [Timeouts and error handling](../docs/timeout-and-error-handling.md#error-answers). It does not see errors of actions. Those in a branch of `master.pipeline.map()` go to the `useError()` of the branch first, and come here when it has none or calls `next()`.
 
 ## Errors outside of a request
 
@@ -140,7 +140,7 @@ logger.warn({
 });
 ```
 
-There are `debug`, `info`, `warn`, `error` and `fatal`. Of the object, only `code`, `message`, `component`, `file`, `line`, `route`, `context`, `stack` and `originalError` (its stack) are used; other fields are dropped.
+There are `debug`, `info`, `warn`, `error` and `fatal`. Of the object, only `code`, `message`, `component`, `file`, `line`, `route`, `requestId`, `errorId`, `context`, `stack` and `originalError` (its stack) are used; other fields are dropped.
 
 Entries go to the console and as one JSON object per line to a file:
 
@@ -264,7 +264,8 @@ Codes that you find in the log or in an answer:
 | Code | Meaning |
 |---|---|
 | `MC_ERR_CONTROLLER_EXCEPTION` | An action failed. The message and the stack say why. |
-| `MC_ERR_CONTROLLER_NOT_FOUND` | The controller file is missing or cannot be loaded, or it has no such method. The same code is used for **every** error whose message contains "not found", also "User not found" from your own code. The real message is in the first line of `stack`. |
+| `MC_ERR_CONTROLLER_NOT_FOUND` | The controller of a route is missing or could not be loaded. An error of your own code never has this code, whatever its text says. |
+| `MC_ERR_ACTION_NOT_FOUND` | The controller of a route has no such method. |
 | `MC_CONTROLLER_LOAD_FAILED` | At startup: a controller file has a mistake. |
 | `MC_ERR_ROUTE_NOT_FOUND` | No route for this path and method. `404`. |
 | `MC_ERR_UNCAUGHT_EXCEPTION`, `MC_ERR_UNHANDLED_REJECTION` | [Errors outside of a request](#errors-outside-of-a-request) |
@@ -281,8 +282,8 @@ Codes that you find in the log or in an answer:
 
 **The error is not in the log.** Was there another one with the same code in the five seconds before? See [The log](#the-log). Is `MC_LOG_SAMPLE_RATE` below 1? May the process write to the folder `log`? If not, the console shows `File logging failed`.
 
-**`MC_ERR_CONTROLLER_NOT_FOUND`, although the file is there.** Read the first line of `stack` in the log. The controller lacks the method, the file has a mistake (then `MC_CONTROLLER_LOAD_FAILED` is in the log of the start), or your own code threw an error with
-"not found" in its message. `users#index` belongs to `app/controllers/usersController.js`, which has the class as its default export. Upper and lower case count on Linux.
+**`MC_ERR_CONTROLLER_NOT_FOUND`, although the file is there.** The file has a mistake (then `MC_CONTROLLER_LOAD_FAILED` is in the log of the start), or its name is another one.
+`users#index` belongs to `app/controllers/usersController.js`, which has the class as its default export. Upper and lower case count on Linux.
 
 **A request gets no answer at all.** The action ended without sending anything. An action must call a method such as `this.ok()`, `this.returnView()` or `this.redirectTo()`.
 

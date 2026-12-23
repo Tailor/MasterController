@@ -3,6 +3,7 @@
  *
  *  - they are in the answer with prom-client as well
  *  - labels are written as Prometheus reads them, each set of labels once
+ *  - 2.16.0: `prefix` is in the names of the exporter's own metrics without prom-client too
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -46,3 +47,18 @@ for (const promClient of [false, true]) {
         assert.ok(about(promClient ? 'process_cpu_seconds_total' : 'http_requests').length || text.includes('http_requests_total'), 'the metrics of the exporter are still there');
     });
 }
+
+test('the metrics of the exporter have its prefix, without prom-client too', async () => {
+    const namesWith = async (options) => {
+        const metrics = new PrometheusExporter({ authorize: () => true, ...options });
+        const { client } = await boot((m) => { m.pipeline.use(metrics.middleware()); m.map.get('/page', () => ({ ok: true })); });
+        await client.get('/page');
+        const { text } = await client.get('/_metrics');
+        await client.close();
+        return new Set(text.split('\n').filter((line) => line.includes('http_')).map((line) => line.replace(/^# (HELP|TYPE) /, '').split(/[{ ]/)[0]));
+    };
+    const names = ['http_requests_total', 'http_request_duration_seconds_avg', 'http_requests_in_flight'];
+    assert.deepEqual([...await namesWith({ prefix: 'shop_' })], names.map((name) => `shop_${name}`));
+    assert.deepEqual([...await namesWith({ prefix: '' })], names);
+    for (const options of [{}, { prefix: undefined }]) assert.deepEqual([...await namesWith(options)], names.map((name) => `mastercontroller_${name}`));
+});

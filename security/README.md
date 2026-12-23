@@ -271,7 +271,7 @@ The module also has a ready `csp` object, and `createDevelopmentCSP()`, `createP
 
 ## CORS
 
-`master.cors.init()` is described in the [README](../README.md#cors). `pipelineCors()` of `SecurityMiddleware.js` is a simpler version of the same with the options `corsOrigins`, `corsMethods` and `corsHeaders`; its default allows every origin, without cookies. Use one
+`master.cors.init()` is described in the [README](../README.md#cors). `pipelineCors()` of `SecurityMiddleware.js` is a simpler version of the same with the options `corsOrigins`, `corsMethods` and `corsHeaders`; its default allows every origin, without cookies. With a list of origins, every answer has `Vary: Origin`. Use one
 of them. Only `master.cors` also puts its headers on a body that is refused.
 
 ## Input

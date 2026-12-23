@@ -9,6 +9,7 @@
  *  - an HTTPS server offers HTTP/1.1, which is what it speaks
  *  - an error whose text says "not found" is not reported as a missing controller
  *  - 2.15.0: the HTML error page has the status of the answer, and getStats() the limit that is set
+ *  - 2.16.0: an answer that comes before the end of the body reaches the client, also when it closes the connection
  */
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,6 +17,7 @@ import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,7 +64,7 @@ const upload = (files, fields = {}) => {
         ...files.map((text, i) => `--${boundary}\r\nContent-Disposition: form-data; name="file${i}"; filename="f${i}.txt"\r\nContent-Type: text/plain\r\n\r\n${text}\r\n`),
         `--${boundary}--\r\n`,
     ];
-    return send(port, { method: 'POST', path: '/save', body: parts.join(''), headers: { 'content-type': `multipart/form-data; boundary=${boundary}`, connection: 'keep-alive' } });
+    return send(port, { method: 'POST', path: '/save', body: parts.join(''), headers: { 'content-type': `multipart/form-data; boundary=${boundary}` } });
 };
 /** Files are removed after the answer: wait for it, not longer than two seconds. */
 const filesLeft = async () => {
@@ -77,7 +79,7 @@ test('a body over its limit is answered with 413 and the action does not run', a
         ['text/plain', 'x'.repeat(500_000)],
         ['text/html', 'x'.repeat(500_000)],
     ]) {
-        const answer = await send(port, { method: 'POST', path: '/save', body, headers: { 'content-type': type, connection: 'keep-alive' } });
+        const answer = await send(port, { method: 'POST', path: '/save', body, headers: { 'content-type': type } });
         assert.equal(answer.status, 413, type);
         const problem = JSON.parse(answer.text);
         assert.deepEqual([problem.status, problem.code], [413, 'MC_REQ_BODY_TOO_LARGE']);
@@ -102,6 +104,54 @@ test('a refused body does not break the connection for the next request', async 
         await sleep(10);
         assert.deepEqual(await post('{"a":1}'), [200, true]);
     } finally { agent.destroy(); }
+});
+
+/** Send the head and the start of a body of 200 KB. `accepted` is the server's side of the connection, which ends with the answer. */
+async function sendStart(path, type) {
+    const accepting = once(master.server, 'connection');
+    const socket = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+    const [accepted] = await accepting;
+    const seen = { socket, accepted, text: '', errors: [] };
+    socket.on('data', (chunk) => { seen.text += chunk; });
+    socket.on('error', (error) => { seen.errors.push(error.code); });
+    socket.write(`POST ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: ${type}\r\nContent-Length: 200000\r\n\r\n${'x'.repeat(5000)}`);
+    await once(socket, 'end');
+    return seen;
+}
+
+test('an answer before the end of the body reaches a client that goes on sending, although the connection ends', { timeout: 10000 }, async () => {
+    for (const [path, type, status] of [
+        ['/save', 'text/plain', 413],
+        ['/save', 'json', 400],
+        ['/save', 'application/octet-stream', 200],
+        ['/nowhere', 'application/octet-stream', 404],
+    ]) {
+        const { socket, accepted, text, errors } = await sendStart(path, type);
+        assert.match(text, new RegExp(`^HTTP/1.1 ${status} `), `the answer does not wait for the body: ${path} ${type}`);
+        assert.equal(accepted.destroyed, false, `the server still reads: ${path} ${type}`);
+        for (let i = 0; i < 5; i++) { socket.write('x'.repeat(39000)); await sleep(5); }
+        if (!accepted.destroyed) await once(accepted, 'close');   // when the body is complete
+        assert.deepEqual(errors, [], `${path} ${type}`);
+        socket.destroy();
+    }
+});
+
+test('the server waits half a minute for the rest of a body, and not when the client has left', { timeout: 10000 }, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const slow = await sendStart('/save', 'text/plain');
+    t.mock.timers.tick(29000);
+    await new Promise((go) => setImmediate(go));
+    assert.equal(slow.accepted.destroyed, false);
+    t.mock.timers.tick(1000);
+    assert.equal(slow.accepted.destroyed, true);
+    slow.socket.destroy();
+
+    const gone = await sendStart('/save', 'text/plain');
+    logged.length = 0;
+    const closed = new Promise((done) => gone.accepted.once('close', done));
+    gone.socket.destroy();
+    await closed;
+    assert.deepEqual(logged, []);
 });
 
 test('text/plain has the limit of maxTextSize', async () => {

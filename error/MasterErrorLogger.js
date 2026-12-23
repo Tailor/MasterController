@@ -257,6 +257,8 @@ class MasterErrorLogger {
     if (data.file) entry.file = data.file;
     if (data.line) entry.line = data.line;
     if (data.route) entry.route = data.route;
+    if (data.requestId) entry.requestId = data.requestId;
+    if (data.errorId) entry.errorId = data.errorId;
     if (data.context && Object.keys(data.context).length > 0) entry.context = data.context;
 
     // Include stack once — prefer originalError.stack to avoid duplication

@@ -226,16 +226,31 @@ export class Logger {
 }
 
 /** The id a client sent with its request, when it is one that may go into headers and logs. */
-export function acceptedRequestId(value) {
+function acceptedRequestId(value) {
     return typeof value === 'string' && /^[\w.-]{1,128}$/.test(value) ? value : null;
 }
 
+// Held by the request object, and gone with it
+const requestIds = new WeakMap();
+
+/**
+ * The id of a request: the X-Request-Id it came with, or a generated one. It is the same wherever it is
+ * asked for, because a body is read before the logging scope of its request begins.
+ */
+export function requestIdOf(request) {
+    let id = requestIds.get(request);
+    if (!id) {
+        id = acceptedRequestId(request?.headers?.['x-request-id']) || crypto.randomUUID();
+        if (request) requestIds.set(request, id);
+    }
+    return id;
+}
+
 /** Pipeline middleware: run each request in a logging scope with a correlation id (X-Request-Id honored / generated). */
-export function requestLoggingScope(factory, { header = 'x-request-id', logRequests = true, category = 'Request' } = {}) {
+export function requestLoggingScope(factory, { logRequests = true, category = 'Request' } = {}) {
     const logger = factory.createLogger(category);
     return async function requestScopeMiddleware(ctx, next) {
-        const incoming = ctx.request && ctx.request.headers && ctx.request.headers[header];
-        const requestId = acceptedRequestId(incoming) || crypto.randomUUID();
+        const requestId = requestIdOf(ctx.request);
         ctx.requestId = requestId;
         try { if (ctx.response && !ctx.response.headersSent) ctx.response.setHeader('X-Request-Id', requestId); } catch (_) { /* ignore */ }
         const started = Date.now();

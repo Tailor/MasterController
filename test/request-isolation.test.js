@@ -191,7 +191,7 @@ test('log lines carry the id of the request they are about', () => {
     const b = { headers: {} };
     assert.equal(parser.getRequestId(a), 'req-a');
     const generated = parser.getRequestId(b);
-    assert.match(generated, /^req_/);
+    assert.match(generated, /^[0-9a-f-]{36}$/);
     assert.equal(parser.getRequestId(b), generated, 'the same request keeps its id');
     assert.equal(parser.getRequestId(a), 'req-a');
     assert.notEqual(parser.getRequestId({ headers: {} }), generated);

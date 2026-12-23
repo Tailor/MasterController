@@ -50,7 +50,6 @@ class PrometheusExporter {
   constructor(options = {}) {
     this.options = {
       endpoint: options.endpoint || '/_metrics',
-      prefix: options.prefix || 'mastercontroller_',
       collectDefaultMetrics: options.collectDefaultMetrics !== false,
       // v2.1.0: LRU cap on simple-mode metric maps (`httpRequestsTotal`,
       // `httpRequestDuration`). Prior versions grew without bound when
@@ -62,7 +61,8 @@ class PrometheusExporter {
       // /_metrics is world-readable — recommended default is loopback +
       // RFC 1918 only. We log a WARN once so ops notice the exposure.
       authorize: typeof options.authorize === 'function' ? options.authorize : null,
-      ...options
+      ...options,
+      prefix: options.prefix ?? 'mastercontroller_'
     };
     this._loggedOpenAccessWarning = false;
 
@@ -342,6 +342,7 @@ class PrometheusExporter {
    */
   _generateSimpleMetrics() {
     const lines = [];
+    const { prefix } = this.options;
     const now = Date.now();
 
     // Add header
@@ -357,8 +358,8 @@ class PrometheusExporter {
     lines.push('');
 
     // HTTP requests total
-    lines.push('# HELP mastercontroller_http_requests_total Total number of HTTP requests');
-    lines.push('# TYPE mastercontroller_http_requests_total counter');
+    lines.push(`# HELP ${prefix}http_requests_total Total number of HTTP requests`);
+    lines.push(`# TYPE ${prefix}http_requests_total counter`);
     for (const [key, data] of Object.entries(this.httpRequestsTotal)) {
       // Only split on the FIRST and LAST colons so a colon inside the path
       // doesn't shift the status label; then escape everything for label safety.
@@ -366,27 +367,27 @@ class PrometheusExporter {
       const method = parts[0];
       const status = parts[parts.length - 1];
       const path = parts.slice(1, -1).join(':');
-      lines.push(`mastercontroller_http_requests_total{method="${__escapeLabelValue(method)}",path="${__escapeLabelValue(path)}",status="${__escapeLabelValue(status)}"} ${data.count}`);
+      lines.push(`${prefix}http_requests_total{method="${__escapeLabelValue(method)}",path="${__escapeLabelValue(path)}",status="${__escapeLabelValue(status)}"} ${data.count}`);
     }
     lines.push('');
 
     // HTTP request duration (avg)
-    lines.push('# HELP mastercontroller_http_request_duration_seconds_avg Average HTTP request duration');
-    lines.push('# TYPE mastercontroller_http_request_duration_seconds_avg gauge');
+    lines.push(`# HELP ${prefix}http_request_duration_seconds_avg Average HTTP request duration`);
+    lines.push(`# TYPE ${prefix}http_request_duration_seconds_avg gauge`);
     for (const [key, data] of Object.entries(this.httpRequestsTotal)) {
       const parts = key.split(':');
       const method = parts[0];
       const status = parts[parts.length - 1];
       const path = parts.slice(1, -1).join(':');
       const avgDuration = data.totalDuration / data.count;
-      lines.push(`mastercontroller_http_request_duration_seconds_avg{method="${__escapeLabelValue(method)}",path="${__escapeLabelValue(path)}",status="${__escapeLabelValue(status)}"} ${avgDuration.toFixed(6)}`);
+      lines.push(`${prefix}http_request_duration_seconds_avg{method="${__escapeLabelValue(method)}",path="${__escapeLabelValue(path)}",status="${__escapeLabelValue(status)}"} ${avgDuration.toFixed(6)}`);
     }
     lines.push('');
 
     // Active requests
-    lines.push('# HELP mastercontroller_http_requests_in_flight Number of HTTP requests in flight');
-    lines.push('# TYPE mastercontroller_http_requests_in_flight gauge');
-    lines.push(`mastercontroller_http_requests_in_flight ${this.httpRequestsInFlight}`);
+    lines.push(`# HELP ${prefix}http_requests_in_flight Number of HTTP requests in flight`);
+    lines.push(`# TYPE ${prefix}http_requests_in_flight gauge`);
+    lines.push(`${prefix}http_requests_in_flight ${this.httpRequestsInFlight}`);
     lines.push('');
 
     // Memory metrics

@@ -142,7 +142,7 @@ exporter.updateMetric('queue_length', 12);
 
 They are written with the `prefix`: `mastercontroller_orders_total{payment="card"} 1`. Once a metric has a value with labels, the one without is not written. For a histogram use `prom-client` as above.
 
-Options: `endpoint` (`'/_metrics'`), `prefix` (`'mastercontroller_'`), `collectDefaultMetrics` (`true`), `metricsMax` (5000 combinations), `authorize` (as in [Health checks](#health-checks)).
+Options: `endpoint` (`'/_metrics'`), `prefix` (`'mastercontroller_'`; without `prom-client` the names that begin with `process_` do not have it), `collectDefaultMetrics` (`true`), `metricsMax` (5000 combinations), `authorize` (as in [Health checks](#health-checks)).
 
 ## Memory monitor
 
