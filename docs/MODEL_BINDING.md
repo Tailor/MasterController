@@ -8,9 +8,9 @@ ASP.NET Core's `[ApiController]` behaviors for MasterController: declarative per
 | DataAnnotations `[Required] [Range] [StringLength] [EmailAddress] [RegularExpression]` | rule `{ type, required, default, min, max, minLength, maxLength, pattern, enum, items, properties, custom, nullable, trim, coerce, message }` |
 | `ModelState.IsValid`, automatic 400 | `this.modelState.isValid`; automatic **400 ValidationProblemDetails** (`static autoValidate = false` to handle it yourself) |
 | `ProblemDetails` / `ValidationProblemDetails` | `this.problem({ status, title, detail, type, instance, …extensions })` / `this.validationProblem(errors)` |
-| `Ok / Created / Accepted / NoContent / NotFound / Conflict / BadRequest / File / StatusCode` | `this.ok(data)`, `this.created(location, data)`, `this.accepted()`, `this.noContent()`, `this.notFound(detail)`, `this.conflict()`, `this.badRequest()`, `this.unprocessable(errors)`, `this.file(pathOrBuffer, { contentType, fileName, inline })`, `this.statusCode(code, body)` |
+| `Ok / Created / Accepted / NoContent / NotFound / Conflict / BadRequest / File / StatusCode` | `this.ok(data)`, `this.created(location, data)`, `this.accepted()`, `this.noContent()`, `this.notFound(detail)`, `this.conflict()`, `this.badRequest()`, `this.unprocessable(errors)`, `this.unauthorized()`, `this.forbidden()`, `this.file(pathOrBuffer, { contentType, fileName, inline })`, `this.statusCode(code, body)` |
 | Route constraints `{id:int}`, `{slug:regex(...)}` | `'/items/:id(int)'`, `'/items/:slug(slug)'`, `'/codes/:code(regex:^[A-Z]{3}$)'` — int, number, bool, uuid, alpha, alphanum, slug, length(n), minlength(n), maxlength(n), min(n), max(n), regex:… |
-| Unhandled exception → ProblemDetails for API clients | thrown errors answer `application/problem+json` when the client accepts JSON (HTML error pages for browsers) |
+| Unhandled exception → ProblemDetails for API clients | errors thrown in an action answer `application/problem+json` to an API client and an HTML page to a browser |
 
 ## Declarative binding
 
@@ -43,6 +43,33 @@ A bare schema (no `body`/`query`/… keys) binds the body for POST/PUT/PATCH and
 
 `type`: `string` (default) | `number` | `integer` | `boolean` | `email` | `url` | `uuid` | `date` | `datetime` | `array` | `object` | `any`. Shorthands: `'integer!'` (required), a function (`custom`). Coercion from query/route/form strings is on by default (`coerce: false` to disable); strings are trimmed (`trim: false`). `enum`, `min`/`max` (numbers, dates), `minLength`/`maxLength` (strings, arrays), `pattern`, `items` (array element rule), `properties` (nested object schema), `default` (value or function), `nullable`, `custom(value, model, field) → string | false | null | Promise`. JSON-Schema-like `{ type: 'object', properties, required: [], additionalProperties }` is accepted too.
 
+What arrives in the model:
+
+- fields that the schema does not name are left out. Keep them with `__allowUnknown: true` in the schema;
+- `email` is trimmed and written in lower case;
+- `date` and `datetime` become `Date` objects;
+- `array` accepts `'a,b'` from a query or a form and makes `['a', 'b']` of it.
+
+Limits on the size of a body are set for the whole app: `master.request.init({ maxJsonSize })`, see
+[Request body size limits](../README.md#request-body-size-limits).
+
+### Values from the route
+
+`obj.params.<name>` and `route` schemas get the text as it stands in the address, **not decoded**: `/users/ann%40example.com` gives `ann%40example.com`. The router also changes some
+characters: `'`, `"`, `<` and `>` become HTML entities, `..` is removed, and `$`, `(`, `)`, `;`, `|` and backticks are removed when it takes the value for an attack. So use route parameters for ids and
+slugs, with a [constraint](#model-binding-validation--problemdetails-v240) such as `:id(int)`, decode others yourself with `decodeURIComponent()`, and send free text in the query or the body: those arrive as they were sent.
+
+## Who gets JSON errors
+
+A client counts as an API client when it sends `Accept` with JSON and without `text/html`, or `X-Requested-With: XMLHttpRequest`. When it
+sends no `Accept`, or only `*/*`, a JSON body or an `Authorization` header decides. Everybody else gets the HTML page. A plain
+`curl http://…/missing` therefore shows HTML; add `-H 'Accept: application/json'`.
+
+## Files
+
+`this.file(path)` streams a file as a download. `inline: true` shows it in the browser. A Buffer is sent as the content. Use a string only
+for a path that your own code made; send text as `Buffer.from(text)`.
+
 ## Manual control
 
 ```js
@@ -56,5 +83,7 @@ async other() {
   const { valid, value, errors } = await this.validateModel(anything, schema);       // no response written
 }
 ```
+
+`static autoValidate = false` applies to all actions of the controller.
 
 `master.validation.validate(data, schema)` and `master.validation.bind(requestObject, spec)` expose the same engine outside controllers.
