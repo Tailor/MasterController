@@ -1265,7 +1265,7 @@ class UsersController {
 ```
 
 ### `master.addScoped(name, Class)`
-One instance per request (scoped to request lifetime).
+One instance per request. It is closed when the response has closed and the action has ended, so an action must await its work; run anything longer in `master.useScope()`.
 
 ```javascript
 class RequestLogger {
