@@ -38,6 +38,8 @@ const CLIENT_CLOSED_REQUEST = 499;
 
 // What is left of a body after its answer is read and thrown away, so that the client can read the answer; not longer than this
 const DRAIN_TIMEOUT_MS = 30000;
+// How long the end of an answer waits for the rest of a body that comes through a proxy
+const PROXY_BODY_MS = 2000;
 
 // Why a body was not read to its end: the second argument of the callbacks of the body readers
 const TOO_LARGE = 'too large';
@@ -88,6 +90,39 @@ function closeAfterBody(request, response) {
         };
         request.once('close', () => { socket.destroySoon = destroySoon; });
     });
+}
+
+/**
+ * Let an answer that comes before the end of the body pass through a proxy. One that has the whole answer may
+ * hang up on a client that is still sending: Next.js does so with its rewrites. The client then sees a broken
+ * connection, or a 502. So the answer ends when the body is in. Who sends slowly does not wait for that long:
+ * there the proxy has passed the answer on before more of the body comes.
+ */
+function endAfterBody(request, response) {
+    if (!request.headers['x-forwarded-host']) return;
+    const { end } = response;
+    let waiting = false;
+    response.end = function (...args) {
+        if (waiting) return response;
+        if (request.complete || response.finished || response.destroyed) return end.apply(response, args);
+        const send = () => {
+            clearTimeout(timer);
+            request.off('end', send).off('close', send);
+            waiting = false;
+            delete response.headersSent;
+            response.finished = false;
+            end.apply(response, args);
+        };
+        const timer = setTimeout(send, PROXY_BODY_MS);
+        request.once('end', send).once('close', send);
+        // Answered, for everybody who asks. What is written after this goes nowhere.
+        waiting = true;
+        response.finished = true;
+        Object.defineProperty(response, 'headersSent', { value: true, configurable: true });
+        response.write = () => false;
+        request.resume();
+        return response;
+    };
 }
 
 /**
@@ -1077,4 +1112,4 @@ class MasterRequest{
   }
 }
 
-export { MasterRequest, RequestError, parseRequestUrl, closeAfterBody };
+export { MasterRequest, RequestError, parseRequestUrl, closeAfterBody, endAfterBody };
