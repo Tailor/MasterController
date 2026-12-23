@@ -1,14 +1,13 @@
 # MasterController Framework
 
-[![Node.js Version](https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen)](https://nodejs.org)
+[![Node.js Version](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen)](https://nodejs.org)
 [![ESM Only](https://img.shields.io/badge/ESM-only-blueviolet)](https://nodejs.org/api/esm.html)
-[![Fortune 500 Ready](https://img.shields.io/badge/Fortune%20500-Ready-success)](FORTUNE_500_UPGRADE.md)
 [![Security Hardened](https://img.shields.io/badge/Security-Hardened-blue)](security/README.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 > **⚠️ v2.0 is ESM-only.** MasterController v2.0+ ships as a pure ECMAScript Module package — no CommonJS support. If your app uses `require('mastercontroller')`, stay on the **v1.x** line (still maintained for security fixes) until you can migrate to `import master from 'mastercontroller'`. See the [Migrating from v1.x](#migrating-from-v1x) section.
 
-> **🔐 v2.0.4 SECURITY RELEASE (READ BEFORE UPGRADING FROM 2.0.0-2.0.3).** This release fixes 11 high-severity vulnerabilities surfaced in a multi-agent security audit. Some defaults changed (e.g. static files now serve from `<root>/public/` instead of the app root, the HTTPS redirect helper requires an allow-list, reverse-proxy headers are no longer trusted by default). Read the [v2.0.4 Migration Notes](#v204-security-release---migration-required) before deploying. Upgrading is strongly recommended — staying on 2.0.0-2.0.3 leaves several remotely-exploitable holes open.
+> **🔐 Run 2.13.2 or later.** In every version before 2.13.0 one request could be given another's data: a request without a body got the body or the uploaded files of the one before it, and two requests at once could mix up their query strings. See [what's new](#whats-new). Coming from 2.0.0–2.0.3? Some defaults changed in 2.0.4: read the [v2.0.4 Migration Notes](#v204-security-release---migration-required).
 
 **Fortune 500 Production Ready** | Enterprise-grade Node.js MVC framework with security hardening, horizontal scaling, and production monitoring.
 
@@ -24,58 +23,29 @@ MasterController is a lightweight MVC-style server framework for Node.js with AS
 - **🚀 Easy Deployment** - Docker, Kubernetes, Nginx configurations included
 - **🔧 Developer Friendly** - ASP.NET Core-style middleware, dependency injection, MVC pattern
 
-## 🎉 What's New - FAANG-Level Engineering Standards
+## What's New
 
-**Version 1.1.0** - Comprehensive security and code quality audit completed on 5 core modules:
+| Version | What changed |
+|---|---|
+| **2.13.2** | A request keeps its [scoped services](#masteraddscopedname-class), such as its database context, until its work is done, also when the browser leaves early or the action answers first and goes on working. `config/load.js` may be async. |
+| **2.13.1** | JSON and text bodies arrive whole when the network cuts them inside a character, such as an umlaut or an emoji. The signature check of a webhook relies on that. |
+| **2.13.0** | **Security:** nothing of a request is shared with another. `obj.temp` exists, one for each request, and `redirectToAction()` works. Removed, because every request shared them: `master.tempdata` (use `obj.temp`), `master.router.currentRoute` (use `obj.currentRoute`), `csp.currentNonce` (use `csp.getNonce()`). |
+| **2.12.1** | An object that appears more than once in a [JSON response](#thisreturnjsondata-options) is written in full each time. |
+| **2.12.0** | Node 22.12 or higher. Patched `qs`. |
+| **2.11.0** | [API versioning, localization, health endpoints](#api-versioning-localization--health-endpoints-v2110) |
+| **2.10.0** | [Minimal APIs, route groups, named routes, test client](#minimal-apis-route-groups-named-routes--test-client-v2100) |
+| **2.9.0** | [OpenAPI](#openapi-v290) |
+| **2.8.0** | [Caching and compression](#caching--compression-v280) |
+| **2.7.0** | [Logging](#logging-v270) |
+| **2.6.0** | [Hosted services and background work](#hosted-services--background-work-v260) |
+| **2.5.0** | [Configuration and options](#configuration--options-v250) |
+| **2.4.0** | [Model binding, validation, ProblemDetails](#model-binding-validation--problemdetails-v240) |
+| **2.3.0** | [Authentication and authorization](#authentication--authorization-v230) |
 
-### 🔒 Security Enhancements
-
-- **✅ CRITICAL FIX**: `MasterTools.generateRandomKey()` now uses `crypto.randomBytes()` instead of insecure `Math.random()`
-- **✅ Prototype Pollution Protection**: All object manipulation methods now validate against `__proto__`, `constructor`, and `prototype` attacks
-- **✅ Race Condition Fixes**: `MasterRouter` global state isolated to per-request context
-- **✅ DoS Protection**: Request limits, size limits, and timeout protections added across all modules
-- **✅ Input Validation**: Comprehensive validation on all public methods with descriptive errors
-- **✅ Memory Leak Prevention**: EventEmitter cleanup, socket lifecycle management, automatic stale request cleanup
-
-### 📚 Documentation & Code Quality
-
-- **✅ Comprehensive JSDoc**: Every public method now has complete documentation with @param, @returns, @throws, @example
-- **✅ Modern JavaScript**: All `var` declarations replaced with `const`/`let` (80+ replacements across 5 files)
-- **✅ Structured Logging**: `console.*` replaced with structured logger with error codes throughout
-- **✅ Configuration Constants**: Magic numbers replaced with named constants (HTTP_STATUS, SOCKET_CONFIG, CRYPTO_CONFIG, etc.)
-- **✅ Error Handling**: Try-catch blocks with structured logging added to all critical paths
-
-### ⚡ Performance & Reliability
-
-- **✅ Request Isolation**: Fixed global state causing race conditions in concurrent requests
-- **✅ Enhanced Timeout System**: Metrics tracking, handler timeouts, automatic cleanup, multi-wildcard path matching
-- **✅ Cryptography Hardening**: AES-256-CBC encryption with proper IV validation and secret strength checks
-- **✅ Socket Lifecycle**: Proper disconnect handlers with `removeAllListeners()` to prevent memory leaks
-- **✅ File Conversion**: Binary-safe operations with size limits and cross-platform path handling
-
-### 📊 Modules Audited (FAANG Standards - 9.5/10 Score)
-
-| Module | Version | Lines Added | Critical Fixes | Score |
-|--------|---------|-------------|----------------|-------|
-| **MasterRouter.js** | 1.1.0 | +312 | Race condition (global state) | 9.5/10 |
-| **MasterSocket.js** | 1.1.0 | +201 | Undefined variable crash, memory leaks | 9.5/10 |
-| **MasterTemp.js** | 1.1.0 | +282 | Storage broken (this[name] vs this.temp[name]) | 9.5/10 |
-| **MasterTimeout.js** | 1.1.0 | +164 | Max requests DoS, metrics, cleanup | 9.5/10 |
-| **MasterTools.js** | 1.1.0 | +148 | Insecure random keys, prototype pollution | 9.5/10 |
-
-**Total Impact**: 1,107 lines added, 5 CRITICAL bugs fixed, 80+ security improvements
-
-### 🏆 Engineering Standards Met
-
-- ✅ Google/Meta/Amazon code review standards
-- ✅ Zero known security vulnerabilities (OWASP Top 10 compliant)
-- ✅ 100% JSDoc coverage on public methods
-- ✅ Comprehensive input validation and error handling
-- ✅ Production-ready observability (structured logging, metrics)
-- ✅ Memory leak prevention and resource cleanup
-- ✅ Cross-platform compatibility
+Every change is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Table of Contents
+- [What's New](#whats-new)
 - [Installation](#installation)
 - [Quickstart](#quickstart)
 - [Middleware Pipeline](#middleware-pipeline)
@@ -85,6 +55,15 @@ MasterController is a lightweight MVC-style server framework for Node.js with AS
 - [Views and Templates](#views-and-templates)
 - [View Pattern Hooks](#view-pattern-hooks)
 - [Dependency Injection](#dependency-injection)
+- [API Versioning, Localization & Health Endpoints](#api-versioning-localization--health-endpoints-v2110)
+- [Minimal APIs, Route Groups, Named Routes & Test Client](#minimal-apis-route-groups-named-routes--test-client-v2100)
+- [OpenAPI](#openapi-v290)
+- [Caching & Compression](#caching--compression-v280)
+- [Logging](#logging-v270)
+- [Hosted Services & Background Work](#hosted-services--background-work-v260)
+- [Configuration & Options](#configuration--options-v250)
+- [Model Binding, Validation & ProblemDetails](#model-binding-validation--problemdetails-v240)
+- [Authentication & Authorization](#authentication--authorization-v230)
 - [CORS](#cors)
 - [Sessions](#sessions)
 - [Security](#security)
@@ -388,8 +367,8 @@ If you're upgrading an existing v1.x app to v2.0:
 3. **Replace `module.exports` with `export`.** Use `export default` for single-class exports, `export { ... }` for named exports.
 4. **`await` the framework lifecycle calls.** `master.startMVC(...)`, `master.start(...)`, and `master.component(...)` are now async. Wrap your top-level code in an `async function` or use top-level `await`.
 5. **Replace `__dirname`.** Use `dirname(fileURLToPath(import.meta.url))` (see Quickstart).
-6. **Bump Node to 20+** in your `engines` field.
-7. **Optional: simplify `config/load.js`.** The framework now auto-dispatches to the router if you don't have one. You only need `config/load.js` for custom logic like CORS preflight handling.
+6. **Bump Node to 22.12+** in your `engines` field.
+7. **Optional: simplify `config/load.js`.** The framework now auto-dispatches to the router if you don't have one. You only need `config/load.js` for custom logic like CORS preflight handling. It may be async: its promise is awaited, and an error in it answers 500 (2.13.2).
 
 If you can't migrate yet, **stay on v1.x** — it continues to receive security fixes.
 
@@ -488,10 +467,11 @@ Middleware receives a context object:
     type: 'get',            // HTTP method (lowercase)
     params: {               // Route parameters + query + form data
         query: {},          // Query string parameters
-        formData: {},       // POST body data
+        formData: {},       // POST body data; undefined when the request has no body
         periodId: '123'     // Route parameters (e.g., /period/:periodId)
     },
     state: {},              // Custom state shared between middleware and controllers (this.state)
+    temp: temp,             // Temporary storage of this request (see Temporary Storage)
     master: master,         // Framework instance
     isStatic: false         // Is this a static file request?
 }
@@ -670,16 +650,22 @@ export default UsersController;
 
 ### Controller API
 
-#### `this.returnJson(data)`
-Send a JSON response (Content-Type `application/json`, status `200` unless `data.status`
-is a 4xx/5xx code).
+#### `this.returnJson(data, options)`
+Send a JSON response (Content-Type `application/json`), status `200` unless you give one.
 
 ```javascript
 this.returnJson({
     success: true,
     users: userList
 });
+this.returnJson({ error: 'not found' }, { status: 404 });
+this.returnJsonStatus(201, { id: 5 });      // the same, status first
 ```
+
+- An object that appears more than once, such as one tag on many cards, is written in full each time. Only a value inside
+  itself becomes `"[Circular Reference]"` (2.12.1).
+- A response over 10 MB answers `413` instead.
+- A `status` of 400–599 inside `data` still sets the HTTP status, with a warning in the log. It is deprecated: use one of the two forms above.
 
 #### `this.returnError(statusCode, message, details = {})`
 Send a structured JSON error response.
@@ -720,6 +706,14 @@ Redirect to the previous page (HTTP referer), falling back to `fallback`.
 
 ```javascript
 this.redirectBack('/home');
+```
+
+#### `this.redirectToAction(controller, action, type, params)`
+Run another action for this request, without a round trip to the browser. The second action gets the same request, `state`,
+`user` and `temp`, with `params` of its own.
+
+```javascript
+this.redirectToAction('users', 'show', 'get', { id: 5 });
 ```
 
 #### Access Request Data
@@ -1265,7 +1259,12 @@ class UsersController {
 ```
 
 ### `master.addScoped(name, Class)`
-One instance per request. It is closed when the response has closed and the action has ended, so an action must await its work; run anything longer in `master.useScope()`.
+One instance per request, made when the request first uses it. When the response has closed **and** the action, its filters and its error
+handler have ended, it is closed: `close()`, `dispose()` or `reset()`, whichever it has (2.13.2).
+
+- **Await what you start.** The framework can only wait for a promise, so work an action starts and does not await may find the service closed.
+- **Run longer work in a scope of its own:** `await master.useScope(async (scope) => { await scope.db.saveChanges(); })`.
+- **End an action that streams** when the response closes. One whose promise never settles keeps its services open.
 
 ```javascript
 class RequestLogger {
@@ -1733,7 +1732,7 @@ For complete security documentation, see [security/README.md](security/README.md
 ### Security Headers
 
 ```javascript
-import { pipelineSecurityHeaders } from './security/SecurityMiddleware.js';
+import { pipelineSecurityHeaders } from 'mastercontroller/security/SecurityMiddleware.js';
 
 master.pipeline.use(pipelineSecurityHeaders());
 ```
@@ -1747,10 +1746,13 @@ master.pipeline.use(pipelineSecurityHeaders());
 - `Referrer-Policy: strict-origin-when-cross-origin`
 - `Strict-Transport-Security` (HTTPS production only)
 
+**Content Security Policy:** `csp.getNonce()` and `csp.nonceAttr()` give the nonce of the request being served, for an inline script in a
+template, and nothing outside a request (2.13.0). `import { csp } from 'mastercontroller/security/CSPConfig.js'`.
+
 ### Rate Limiting
 
 ```javascript
-import { pipelineRateLimit } from './security/SecurityMiddleware.js';
+import { pipelineRateLimit } from 'mastercontroller/security/SecurityMiddleware.js';
 
 master.pipeline.use(pipelineRateLimit({
     rateLimitWindow: 60000,  // 1 minute
@@ -1826,7 +1828,7 @@ async function apiCall(url, body) {
 ### Input Validation
 
 ```javascript
-import { validator } from './security/MasterValidator.js';
+import { validator } from 'mastercontroller/security/MasterValidator.js';
 
 class UsersController {
     create(obj) {
@@ -2253,7 +2255,7 @@ master.pipeline.use(pipelineCsrf({
 - Per-session token storage
 - Automatic expiration
 
-For complete Redis adapter documentation, see [security/adapters/README.md](security/adapters/README.md).
+The adapters are in [security/adapters](security/adapters), with their options described at the top of each file.
 
 ---
 
@@ -3485,7 +3487,7 @@ class UsersController {
 ### Logging
 
 ```javascript
-import { logger } from './error/MasterErrorLogger.js';
+import { logger } from 'mastercontroller/error/MasterErrorLogger.js';
 
 // In controllers or middleware
 logger.info({
@@ -4996,10 +4998,8 @@ curl -I https://yourdomain.com | grep -i strict
 
 ### Version 1.4.0 - Fortune 500 Upgrade
 
-- **[FORTUNE_500_UPGRADE.md](FORTUNE_500_UPGRADE.md)** - Complete upgrade guide with all changes explained
 - **[DEPLOYMENT.md](DEPLOYMENT.md)** - Production deployment guide (Docker, Kubernetes, Nginx, Redis)
-- **[VERIFICATION_CHECKLIST.md](VERIFICATION_CHECKLIST.md)** - Step-by-step testing checklist
-- **[CHANGES.md](CHANGES.md)** - Detailed changelog of all modifications
+- **[CHANGELOG.md](CHANGELOG.md)** - Every change, by version
 
 ### Module Documentation
 
@@ -5009,13 +5009,21 @@ curl -I https://yourdomain.com | grep -i strict
 
 ### Security Documentation
 
-- [Security Fixes v1.3.2](SECURITY-FIXES-v1.3.2.md) - Previous security fixes and migration guide
 - [Security Quick Start](docs/SECURITY-QUICKSTART.md) - 5-minute security setup guide
 - [Security Audit - Action System](docs/SECURITY-AUDIT-ACTION-SYSTEM.md) - Complete security audit of controllers and filters
 - [Security Audit - HTTPS](docs/SECURITY-AUDIT-HTTPS.md) - HTTPS/TLS security audit
 
 ### Feature Documentation
 
+- [Authentication and authorization](docs/AUTHENTICATION.md)
+- [Model binding and validation](docs/MODEL_BINDING.md)
+- [Configuration](docs/CONFIGURATION.md)
+- [Hosted services](docs/HOSTED_SERVICES.md)
+- [Logging](docs/LOGGING.md)
+- [Caching and compression](docs/CACHING.md)
+- [OpenAPI](docs/OPENAPI.md)
+- [Minimal APIs and testing](docs/MINIMAL_APIS_AND_TESTING.md)
+- [Versioning, localization, health endpoints](docs/VERSIONING_LOCALIZATION_HEALTH.md)
 - [Timeout and Error Handling](docs/timeout-and-error-handling.md) - Professional timeout tracking and error rendering
 - [Environment TLS Reference](docs/environment-tls-reference.md) - TLS/SNI configuration reference
 
@@ -5167,9 +5175,7 @@ All 5 core modules audited to **Google/Meta/Amazon engineering standards (9.5/10
 
 ### 📚 Documentation
 
-- [FORTUNE_500_UPGRADE.md](FORTUNE_500_UPGRADE.md) - Complete upgrade guide
 - [DEPLOYMENT.md](DEPLOYMENT.md) - Production deployment guide
-- [VERIFICATION_CHECKLIST.md](VERIFICATION_CHECKLIST.md) - Testing checklist
 - [security/README.md](security/README.md) - Security documentation
 - [error/README.md](error/README.md) - Error handling documentation
 
@@ -5191,4 +5197,4 @@ Contributions are welcome! Please open an issue or submit a pull request.
 
 ## Support
 
-For issues and questions, please visit: [GitHub Issues](https://github.com/alexanderrich/MasterController/issues)
+For issues and questions, please visit: [GitHub Issues](https://github.com/Tailor/MasterController/issues)
