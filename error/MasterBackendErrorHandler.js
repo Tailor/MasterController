@@ -370,10 +370,11 @@ function render404Page(requestPath, suggestions = []) {
 }
 
 /**
- * Render 500 error page
+ * Render the error page of every status but 404: 500 unless another one is given
  */
-function render500Page(error, requestPath) {
-  const title = '500 - Server Error';
+function render500Page(error, requestPath, status = 500) {
+  const reason = status === 500 ? 'Server Error' : STATUS_CODES[status] || 'Error';
+  const title = `${status} - ${reason}`;
 
   if (isDevelopment) {
     return `
@@ -455,7 +456,7 @@ function render500Page(error, requestPath) {
 <body>
   <div class="container">
     <div class="header">
-      <h1>❌ 500 - Server Error</h1>
+      <h1>❌ ${title}</h1>
       <p>An error occurred while processing your request</p>
     </div>
 
@@ -491,7 +492,10 @@ function render500Page(error, requestPath) {
     `.trim();
   }
 
-  // Production 500
+  // Production. A status below 500 is about the request: nothing broke here, and nobody was notified.
+  const [heading, text] = status < 500
+    ? [reason, "This request can't be answered."]
+    : ['Something went wrong', "We're sorry, but something went wrong on our end. We've been notified and are working to fix it."];
   return `
 <!DOCTYPE html>
 <html lang="en">
@@ -546,8 +550,8 @@ function render500Page(error, requestPath) {
 <body>
   <div class="container">
     <div class="icon">😞</div>
-    <h1>Something went wrong</h1>
-    <p>We're sorry, but something went wrong on our end. We've been notified and are working to fix it.</p>
+    <h1>${heading}</h1>
+    <p>${text}</p>
     <a href="/">Return Home</a>
   </div>
 </body>
@@ -813,10 +817,10 @@ function sendErrorResponse(response, error, requestPath, request = null) {
 
       if (isDevelopment) {
         // Development: Show detailed error
-        response.end(render500Page(error.originalError || error, requestPath));
+        response.end(render500Page(error.originalError || error, requestPath, httpCode));
       } else {
         // Production: Show friendly error
-        response.end(render500Page(null, requestPath));
+        response.end(render500Page(null, requestPath, httpCode));
       }
     }
   } catch (sendError) {

@@ -1,7 +1,8 @@
 /**
  * 2.14.0: the pipeline does not go on after a failure.
  *
- *  - discoverMiddleware() fails when a file cannot be loaded, and the start with it
+ *  - discoverMiddleware() fails when a file cannot be loaded, and the start with it;
+ *    since 2.15.0 also when the file exports nothing that it can use
  *  - an error in a map() branch reaches the useError() handlers of the app, once
  */
 import { test, before, after, beforeEach } from 'node:test';
@@ -79,6 +80,10 @@ test('discoverMiddleware() fails when a file cannot be loaded, and names it', as
     await assert.rejects(discover('broken'), /01-guard\.js could not be loaded/);
     folder('refuses', { 'guard.js': "export default { register() { throw new Error('the setting GUARD_KEY is missing'); } };" });
     await assert.rejects(discover('refuses'), /guard\.js could not be loaded.*GUARD_KEY is missing/);
+    folder('named', { 'guard.js': 'export const requireSignIn = async (ctx, next) => { await next(); };' });
+    await assert.rejects(discover('named'), /guard\.js could not be loaded.*default export/);
+    folder('empty', { 'guard.js': 'export default {};' });
+    await assert.rejects(discover('empty'), /guard\.js could not be loaded.*default export/);
 });
 
 test('an error in a map() branch reaches the useError() handler of the app, once', async () => {

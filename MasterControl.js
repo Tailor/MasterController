@@ -1637,7 +1637,17 @@ class MasterControl {
             // Parse body using MasterRequest
             // Pass entire context for backward compatibility (v1.3.x)
             // getRequestParam() will extract request and requrl from context
-            const params = await $that.request.getRequestParam(ctx, ctx.response);
+            let params;
+            try {
+                params = await $that.request.getRequestParam(ctx, ctx.response);
+            } catch (error) {
+                // The client left before its body was complete: nobody to answer, nothing to run
+                if (error instanceof RequestError && error.code === 'MC_REQ_ABORTED') return;
+                // The CORS middleware of the app has its turn after this one. Without its headers
+                // a page on another address cannot read why its request was refused.
+                if ($that.cors.options) $that.cors.load(ctx);
+                throw error;
+            }
 
             // Merge parsed params into context
             if (params && params.query) {

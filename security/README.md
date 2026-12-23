@@ -59,7 +59,7 @@ rate limit and no redirect to HTTPS. Set those in the proxy, or serve the page f
 ```javascript
 import SecurityEnforcement from 'mastercontroller/security/SecurityEnforcement.js';
 
-master.session.init({ secure: true, sameSite: 'lax', regenerateInterval: Infinity });       // first: the CSRF check needs a session and its id
+master.session.init({ secure: true, sameSite: 'lax' });       // first: the CSRF check needs a session and its id
 master.pipeline.use(SecurityEnforcement.middleware(SecurityEnforcement.init({
     csrf: true,
     csrfExcludePaths: ['/api/webhook'],
@@ -107,7 +107,7 @@ Two ways to check it; use one of them:
 ```javascript
 import { pipelineCsrf } from 'mastercontroller/security/SecurityMiddleware.js';
 
-master.session.init({ secure: true, regenerateInterval: Infinity });
+master.session.init({ secure: true });
 master.pipeline.use(pipelineCsrf());
 ```
 
@@ -116,7 +116,7 @@ A refused request gets `403` with `{ error, message }`. `sameSite: 'lax'` or `'s
 In a controller, `this.generateCSRFToken()` gives a token for the visitor's session, and `this.validateCSRF()` answers `true` or `false` for the request being served. It reads the header, the field `_csrf` of any form or JSON body,
 and the query. Use it for single actions, without one of the middlewares above: a token is good for one check. `validateCSRFToken(token, sessionId)` checks a token by hand and answers `{ valid, reason }`.
 
-A token stops working when the id of its session changes. That is why the examples set `regenerateInterval: Infinity`, see [Sessions](#sessions).
+A token goes on working when the id of its session changes by time. After `master.session.regenerate()`, at a sign-in, a token from before is refused: make a new one, see [Sessions](#sessions).
 
 ## Rate limiting
 
@@ -181,7 +181,7 @@ master.session.init({
 | `httpOnly` | `true` | JavaScript cannot read the cookie. |
 | `sameSite` | `'strict'` | With `'strict'`, somebody who follows a link from an email arrives without a session. `'lax'` allows that. |
 | `domain`, `path` | none, `'/'` | |
-| `regenerateInterval` | 1 hour | Changes the id by time. The old id opens the same session for 30 more seconds, for requests that were already on their way. A CSRF token from before the change is refused after it: set `Infinity` when pages with tokens stay open for long. |
+| `regenerateInterval` | 1 hour | Changes the id by time. The old id opens the same session for 30 more seconds, for requests that were already on their way. CSRF tokens go on working. `Infinity` switches it off. |
 | `useFingerprint` | `false` | Ends a session when the browser, its language or the address changes. Phones change their address often. |
 | `sessionStoreMax` | `100000` | Sessions to keep; the oldest are dropped first |
 
@@ -192,7 +192,7 @@ master.session.init({
 - Every visitor without a cookie gets a session, search engines too. The answer carries `Set-Cookie`, so it is not stored by the [output cache](../docs/CACHING.md#output-cache).
 
 Other methods: `touch(id)`, `getSession(id)`, `getSessionCount()`, `clearAllSessions()`, and `getBestPractices('production' | 'development')`, which returns a set of options. That set turns `useFingerprint` on and
-changes the id every 15 minutes. Overwrite the first; the second only matters for [CSRF tokens](#csrf).
+changes the id every 15 minutes. Overwrite the first:
 
 ```javascript
 master.session.init({ ...master.session.getBestPractices('production'), useFingerprint: false });
@@ -272,7 +272,7 @@ The module also has a ready `csp` object, and `createDevelopmentCSP()`, `createP
 ## CORS
 
 `master.cors.init()` is described in the [README](../README.md#cors). `pipelineCors()` of `SecurityMiddleware.js` is a simpler version of the same with the options `corsOrigins`, `corsMethods` and `corsHeaders`; its default allows every origin, without cookies. Use one
-of them.
+of them. Only `master.cors` also puts its headers on a body that is refused.
 
 ## Input
 
@@ -407,6 +407,8 @@ These lines are written by the [error logger](../error/README.md#the-log).
 | `MC_SECURITY_PATH_TRAVERSAL`, `MC_SECURITY_DOTFILE_BLOCKED`, `MC_SECURITY_EXTENSION_BLOCKED`, `MC_SECURITY_SYMLINK_BLOCKED` | A file that is not served |
 
 | `MC_REQ_BODY_TOO_LARGE`, `MC_REQ_UPLOAD_REFUSED` | A body or an upload over its limit, answered with `413` |
+| `MC_REQ_REFUSED` | A header that is not valid, such as a `Content-Type` that cannot be read (`400`), or one that is too long (`431`) |
+| `MC_REQ_ABORTED`, `MC_REQ_UPLOAD_ABORTED` | The client left before its body was complete. Nothing ran. |
 | `MC_FILTER_NO_NEXT` | A `beforeAction` filter neither called `next()` nor answered |
 | `MC_SECURITY_SESSION_INVALID` | An expired session, or one whose fingerprint changed |
 | `MC_SECURITY_SESSION_HIJACK_ATTEMPT` | A session was used from another browser or address (`useFingerprint`) |

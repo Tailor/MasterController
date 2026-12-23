@@ -50,6 +50,7 @@ environment variable `MC_DISABLE_DEFAULT_LOG_PROVIDER=1`.
 The request scope begins after your own middleware. A line written in `master.pipeline.use(...)`, and a request that is answered
 before routing (a static file, a health check, `/openapi.json`, an answer of your middleware) have no `requestId` and no access line.
 An incoming `X-Request-Id` is used when it has 1 to 128 letters, digits, `.`, `_` or `-`. Anything else is replaced by a new id.
+In a controller, `this.getRequestId()` is this id, for example to show it on an error page.
 
 ## What is not redacted
 

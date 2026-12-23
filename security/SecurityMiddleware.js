@@ -24,6 +24,8 @@
 
 import crypto from 'node:crypto';
 import { logger } from '../error/MasterErrorLogger.js';
+import { appendVary } from '../MasterCaching.js';
+import { csrfOwnerOf } from './SessionSecurity.js';
 
 // --- Stores ---
 // Every rate limiter counts for itself: a limit on sign-ins is not used up by
@@ -253,7 +255,7 @@ class SecurityMiddleware {
         if (explicitlyAllowed) {
             res.setHeader('Access-Control-Allow-Origin', origin);
             res.setHeader('Access-Control-Allow-Credentials', 'true');
-            res.setHeader('Vary', 'Origin');
+            appendVary(res, 'Origin');
             res.setHeader('Access-Control-Allow-Methods', this.corsMethods.join(', '));
             res.setHeader('Access-Control-Allow-Headers', this.corsHeaders.join(', '));
             res.setHeader('Access-Control-Max-Age', '86400');
@@ -448,14 +450,15 @@ class SecurityMiddleware {
         }
         const token = crypto.randomBytes(32).toString('hex');
         const expiry = Date.now() + this.csrfTokenExpiry;
-        csrfTokenStore.set(token, { sessionId, expiry, createdAt: Date.now() });
+        csrfTokenStore.set(token, { sessionId: csrfOwnerOf(sessionId), expiry, createdAt: Date.now() });
         return token;
     }
 
     /**
-     * Validate a CSRF token. sessionId is REQUIRED and must match the sessionId
-     * the token was issued for (timing-safe comparison). On success, the token
-     * is deleted (single-use — leaked tokens cannot be replayed).
+     * Validate a CSRF token. sessionId is REQUIRED and must be of the session
+     * the token was issued for (timing-safe comparison); the timed change of a
+     * session's id does not matter. On success, the token is deleted
+     * (single-use — leaked tokens cannot be replayed).
      */
     validateCSRFToken(token, sessionId) {
         if (!token) return { valid: false, reason: 'Token not provided' };
@@ -469,7 +472,7 @@ class SecurityMiddleware {
             return { valid: false, reason: 'Token expired' };
         }
 
-        if (!__timingSafeEqualStr(String(stored.sessionId), String(sessionId))) {
+        if (!__timingSafeEqualStr(String(stored.sessionId), String(csrfOwnerOf(sessionId)))) {
             return { valid: false, reason: 'Token does not belong to this session' };
         }
 

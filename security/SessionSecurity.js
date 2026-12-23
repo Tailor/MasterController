@@ -93,6 +93,14 @@ function __assertCookieAttrValue(attrName, value) {
 // requests that the browser had already sent carry the old cookie.
 const OLD_ID_GRACE_MS = 30000;
 
+/**
+ * What a CSRF token belongs to: the session, not the id it has at the moment. The timed change
+ * of the id keeps it, regenerate() (a sign-in) ends it. An id of another session store is its own.
+ */
+function csrfOwnerOf(sessionId) {
+  return sessionStore.get(sessionId)?.csrfOwner ?? sessionId;
+}
+
 class SessionSecurity {
   constructor(options = {}) {
     this.cookieName = options.cookieName || 'mc_session';
@@ -214,6 +222,7 @@ class SessionSecurity {
 
     const sessionData = {
       id: sessionId,
+      csrfOwner: sessionId,
       data: {},
       createdAt: Date.now(),
       lastAccess: Date.now(),
@@ -284,6 +293,7 @@ class SessionSecurity {
     const newSessionId = this._generateSessionId();
     const newSession = {
       id: newSessionId,
+      csrfOwner: newSessionId,   // a token from before the sign-in must not work after it
       data: { ...old.data },
       createdAt: old.createdAt,
       lastAccess: Date.now(),
@@ -317,6 +327,7 @@ class SessionSecurity {
     // The same data object: a request that still runs under the old id writes to it too
     const newSession = {
       id: newSessionId,
+      csrfOwner: oldSession.csrfOwner,
       data: oldSession.data,
       createdAt: oldSession.createdAt,
       lastAccess: Date.now(),
@@ -865,4 +876,5 @@ export { SessionSecurity,
   session,
   createSessionMiddleware,
   destroySession,
+  csrfOwnerOf,
   SESSION_BEST_PRACTICES };

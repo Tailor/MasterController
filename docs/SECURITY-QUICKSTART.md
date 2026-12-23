@@ -31,8 +31,7 @@ master.trustedProxies = ['127.0.0.1', '::1'];
 const server = master.setupServer('http');
 
 // The CSRF check needs a session. `secure: true` is the default; plain http in development needs false.
-// regenerateInterval: a CSRF token stays good while its page is open, see "A form that was open for a while" below
-master.session.init({ secure: master.environmentType === 'production', sameSite: 'lax', regenerateInterval: Infinity });
+master.session.init({ secure: master.environmentType === 'production', sameSite: 'lax' });
 
 // At most 5 sign-in attempts a minute for one address
 master.pipeline.map('/login', (login) => {
@@ -182,7 +181,7 @@ visitor must always reach the same one, see [DEPLOYMENT.md](../DEPLOYMENT.md#sev
 **A webhook gets `403`.** Add its path to `csrfExcludePaths`. A path covers itself and everything below: `/api/webhook` covers `/api/webhook/stripe`, not `/api/webhooks`.
 Check the sender's signature with `obj.params.formData._rawBody`; `sanitizeInputs` must be off for that.
 
-**A form that was open for a while gets `403`.** By default the session id changes every hour, and a token belongs to the id it was made for. `regenerateInterval: Infinity` avoids that; step 4 changes the id where it matters.
+**A form that was open for a while gets `403`.** A token expires after an hour, and one from before a sign-in is refused after it (step 4). Ask for a new token when you send the form, or show the form again.
 
 **Visitors are signed out at random.** Several processes without sticky sessions, a restart, or `useFingerprint`: see [Sessions](../security/README.md#sessions).
 

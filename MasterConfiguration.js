@@ -80,7 +80,7 @@ export class ConfigurationRoot {
      */
     constructor(opts = {}) {
         this._opts = { ...opts };
-        this._sources = [];          // { name, kind, path?, load: () => object }
+        this._sources = [];          // { name, kind, path?, load: (good) => object, good? } (good: what it loaded last)
         this._data = {};
         this._listeners = new Set();
         this._watchers = [];
@@ -92,14 +92,14 @@ export class ConfigurationRoot {
 
     addJsonFile(file, { optional = true, reloadOnChange = false } = {}) {
         const abs = path.isAbsolute(file) ? file : path.join(this._opts.root || process.cwd(), file);
-        this._sources.push({ name: path.basename(abs), kind: 'json', path: abs, optional, reloadOnChange, load: () => this._readJson(abs, optional) });
+        this._sources.push({ name: path.basename(abs), kind: 'json', path: abs, optional, reloadOnChange, load: (good) => this._readJson(abs, optional, good) });
         return this;
     }
     addUserSecrets(id) {
         const secretsId = id || this._opts.userSecretsId || process.env.MASTER_USER_SECRETS_ID;
         if (!secretsId) return this;
         const file = ConfigurationRoot.userSecretsPath(secretsId);
-        this._sources.push({ name: `usersecrets:${secretsId}`, kind: 'secrets', path: file, optional: true, load: () => this._readJson(file, true) });
+        this._sources.push({ name: `usersecrets:${secretsId}`, kind: 'secrets', path: file, optional: true, load: (good) => this._readJson(file, true, good) });
         return this;
     }
     /** Env vars: `A__B=1` -> A:B; with a prefix only `PREFIX_A__B` are read (prefix stripped). */
@@ -135,16 +135,16 @@ export class ConfigurationRoot {
         let data = {};
         for (const src of this._sources) {
             let part;
-            try { part = src.load() || {}; }
+            try { part = src.good = src.load(src.good) || {}; }
             catch (err) {
                 if (src.optional === false) throw err;
                 // An optional file may be missing. One that is there and cannot be read is a mistake: say so.
                 logger.error({
                     code: 'MC_CONFIG_SOURCE_FAILED',
-                    message: `${err.message}. None of its values are used.`,
+                    message: `${err.message}. ${src.good ? 'Its last good values stay in use.' : 'None of its values are used.'}`,
                     context: { source: src.name, path: src.path }
                 });
-                part = {};
+                part = src.good || {};
             }
             data = deepMerge(data, part);
         }
@@ -184,17 +184,26 @@ export class ConfigurationRoot {
         for (const src of this._sources) {
             if (src.kind !== 'json' || !src.reloadOnChange || !fs.existsSync(src.path)) continue;
             try {
-                const w = fs.watch(src.path, { persistent: false }, () => { try { this.reload(); } catch (_) { /* keep last good config */ } });
+                const w = fs.watch(src.path, { persistent: false }, () => {
+                    try { this.reload(); }
+                    catch (err) {   // a file with `optional: false`: everything stays as it was
+                        logger.error({ code: 'MC_CONFIG_SOURCE_FAILED', message: `${err.message}. The last good configuration stays in use.` });
+                    }
+                });
                 this._watchers.push(w);
             } catch (_) { /* platform without fs.watch */ }
         }
     }
     close() { for (const w of this._watchers) { try { w.close(); } catch (_) { /* ignore */ } } this._watchers = []; }
 
-    _readJson(file, optional) {
+    _readJson(file, optional, good) {
         if (!fs.existsSync(file)) { if (optional) return {}; throw new Error(`Configuration file not found: ${file}`); }
         const text = fs.readFileSync(file, 'utf8');
-        if (!text.trim()) return {};
+        if (!text.trim()) {
+            // An editor may empty a file before it writes it again: that takes no values away
+            if (good && Object.keys(good).length) throw new Error(`Configuration file ${file} is empty`);
+            return {};
+        }
         try { return JSON.parse(text); } catch (err) { throw new Error(`Configuration file ${file} is not valid JSON: ${err.message}`); }
     }
 

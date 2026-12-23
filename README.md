@@ -25,6 +25,7 @@ MasterController is an MVC server framework for Node.js. It has a middleware pip
 
 | Version | What changed |
 |---|---|
+| **2.15.0** | **Repairs.** A CSRF token survives the timed change of the session id, a refused body can be read by a page on another address, an action does not run when its client left half way, and a configuration file that breaks while the app runs keeps its last good values. A file without middleware in a folder of `discoverMiddleware()` stops the start. **Read [what an app may have to change](CHANGELOG.md#2150--small-things-as-described).** |
 | **2.14.0** | **Security and repairs.** Filters, `requireHTTPS()`, rate limits, the Redis limiter and CSRF store, claims policies, cleaning of HTML, the output cache and log redaction do what their guides say. Your own action wins over a framework method of the same name. Route values arrive decoded and unchanged. A body that is too large gets `413`. **Read [what an app may have to change](CHANGELOG.md#2140--what-protects-something-protects-it).** |
 | **2.13.2** | A request keeps its [scoped services](#masteraddscopedname-class), such as its database context, until its work is done, also when the browser leaves early or the action answers first and goes on working. `config/load.js` may be async. |
 | **2.13.1** | JSON and text bodies arrive whole when the network cuts them inside a character, such as an umlaut or an emoji. The signature check of a webhook relies on that. |
@@ -457,7 +458,7 @@ await master.pipeline.discoverMiddleware({
 });
 ```
 
-A file that cannot be loaded is logged (`MC_MIDDLEWARE_LOAD_FAILED`) and left out; the app starts without it. Import middleware that protects something in `server.js` yourself: then the app does not start when it is broken.
+Every `.js` file of the folder is loaded, in the order of their names. Its default export is a middleware function `(ctx, next)`, or an object with `register(master)`. A file that cannot be loaded, or that exports neither, stops the start with an error that names it: it may be the one that asks for a sign-in. Keep helper files in another folder.
 
 ### Context Object
 
@@ -1473,7 +1474,8 @@ master.cors.init({
 
 **What it does and does not do:**
 - Every `OPTIONS` request is answered with `204`.
-- The answers have `Vary: Origin`.
+- The answers have `Vary: Origin`. Names that your own middleware has put into `Vary` stay.
+- A body that is [refused](#request-body-size-limits) is answered with the CORS headers too, so that the page can read why.
 - An origin that is not allowed gets the answer without `Access-Control-Allow-Origin`; the browser then keeps it from the page. The action has run all the same. CORS is no protection against requests that change something, use [CSRF tokens](#csrf-protection) for that.
 - Files from `public/` are sent without CORS headers.
 
@@ -1517,7 +1519,7 @@ master.session.init({
 
 - **Sessions are in the memory of one process.** A restart ends them, and a second process does not know them. There is no option for another store. For sign-ins use the [cookie scheme](docs/AUTHENTICATION.md), which needs none.
 - **Change the id with `regenerate()` when somebody signs in.** The old id is invalid at once.
-- The id also changes by itself every hour (`regenerateInterval`). The old one works for 30 more seconds, for requests that were already on their way. CSRF tokens belong to an id: one that was handed out before the change is refused after it. With CSRF tokens in pages that stay open, set `regenerateInterval: Infinity`.
+- The id also changes by itself every hour (`regenerateInterval`). The old one works for 30 more seconds, for requests that were already on their way. CSRF tokens go on working. After `regenerate()` those from before it are refused.
 - `secure` is on by default. Over plain HTTP a session then does not survive a request, so set it to `false` in development.
 
 All options are in [security/README.md](security/README.md#sessions).
@@ -1679,7 +1681,7 @@ A token proves that a form or a request came from your own page. Two middlewares
 ```javascript
 import { pipelineCsrf } from 'mastercontroller/security/SecurityMiddleware.js';
 
-master.session.init({ secure: true, regenerateInterval: Infinity });
+master.session.init({ secure: true });
 master.pipeline.use(pipelineCsrf());
 ```
 
@@ -1688,7 +1690,7 @@ master.pipeline.use(pipelineCsrf());
 ```javascript
 import SecurityEnforcement from 'mastercontroller/security/SecurityEnforcement.js';
 
-master.session.init({ secure: true, regenerateInterval: Infinity });
+master.session.init({ secure: true });
 master.pipeline.use(SecurityEnforcement.middleware(SecurityEnforcement.init({
     csrf: true,
     sanitizeInputs: false,
@@ -1697,7 +1699,7 @@ master.pipeline.use(SecurityEnforcement.middleware(SecurityEnforcement.init({
 ```
 
 **Security model (v2.0.4+):**
-- A token belongs to the session that it was made for. `generateCSRFToken(sessionId)` throws without an id.
+- A token belongs to the session that it was made for, until `master.session.regenerate()`. `generateCSRFToken(sessionId)` throws without an id.
 - It works once and for an hour at most.
 - Tokens are in the memory of one process. A restart makes them invalid.
 - A refused request gets `403`.
@@ -1803,6 +1805,8 @@ master.request.init({
 ```
 
 - A body over its limit is answered with `413` and the code `MC_REQ_BODY_TOO_LARGE`, before the action runs. An upload has the code `MC_REQ_UPLOAD_REFUSED`.
+- A `Content-Type` that cannot be read is answered with `400` and the code `MC_REQ_REFUSED`. A body without a `Content-Type` is left alone: `obj.params.formData` is missing.
+- When the client leaves before its body is complete, the action does not run and your `useError()` handlers are not called. The log has one line with `MC_REQ_ABORTED` or `MC_REQ_UPLOAD_ABORTED`.
 - Multipart options are those of [formidable](https://github.com/node-formidable/formidable) 3.
 - With `disableFormidableMultipartFormData: true` the framework leaves uploads alone, and your action reads `obj.request` itself.
 

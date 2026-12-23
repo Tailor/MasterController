@@ -300,11 +300,12 @@ class MasterPipeline {
      * Async because the body uses fs.promises and (in v2.0) await import().
      * Callers should `await master.pipeline.discoverMiddleware('middleware')`.
      *
-     * A file that cannot be loaded stops the start: it may be the one that asks for a sign-in.
+     * A file that cannot be loaded, or that exports no middleware, stops the start: it may be
+     * the one that asks for a sign-in. Helper files belong in another folder.
      *
      * @param {String|Object} options - Folder path or options object
      * @returns {Promise<void>}
-     * @throws {Error} When a file cannot be loaded, or its register() fails
+     * @throws {Error} When a file cannot be loaded or exports no middleware, or its register() fails
      */
     async discoverMiddleware(options) {
 
@@ -343,12 +344,7 @@ class MasterPipeline {
                         await middleware.register(this._master);
                     }
                     else {
-                        logger.warn({
-                            code: 'MC_MIDDLEWARE_INVALID_EXPORT',
-                            message: 'Invalid middleware export',
-                            file: `${folder}/${file}`
-                        });
-                        continue;
+                        throw new Error('its default export is neither a middleware function nor an object with register(master)');
                     }
 
                     logger.info({

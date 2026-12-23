@@ -641,7 +641,7 @@ class MasterTimeout {
                 timeout
             })),
             activeRequests: this.activeRequests.size,
-            maxActiveRequests: TIMEOUT_CONFIG.MAX_ACTIVE_REQUESTS,
+            maxActiveRequests: this._maxActiveRequests || TIMEOUT_CONFIG.MAX_ACTIVE_REQUESTS,
             requests: activeRequests,
 
             // Metrics

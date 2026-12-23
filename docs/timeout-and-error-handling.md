@@ -94,7 +94,7 @@ Server-sent events and long downloads count as running requests. Exclude them wi
 }
 ```
 
-`maxActiveRequests` always shows 10,000, also after `setMaxActiveRequests()`. Show these numbers only to people who may see them:
+`maxActiveRequests` is 10,000 or what you gave to `setMaxActiveRequests()`. Show these numbers only to people who may see them:
 
 ```javascript
 master.map.get('/admin/timeouts', () => master.timeout.getStats(), { authorize: { roles: ['admin'] } });

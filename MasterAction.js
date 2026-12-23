@@ -431,17 +431,15 @@ class MasterAction{
   // ==================== Observability Methods ====================
 
   /**
-   * Get or generate request ID for tracing
+   * The id of this request: the one in the `X-Request-Id` header of the answer and in the log lines
    * @returns {string} Unique request identifier
    * @example
-   * const reqId = this.getRequestId(); // req_1234567890_abc123
+   * const reqId = this.getRequestId(); // 0b0f4f0e-6a5e-4a43-9c0a-9f0d3c1f2b11
    */
   getRequestId() {
-    if (!this.__requestId) {
-      this.__requestId = this.__requestObject?.headers?.['x-request-id'] ||
-                        `req_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-    }
-    return this.__requestId;
+    const { requestId, request } = this.__requestObject ?? {};   // none yet in a constructor
+    // Without the log of requests nobody has given it one yet
+    return requestId || MasterAction._master.request.getRequestId(request);
   }
 
   /**
