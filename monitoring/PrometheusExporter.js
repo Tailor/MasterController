@@ -33,6 +33,9 @@ function __escapeLabelValue(value) {
     .replace(/\n/g, '\\n');
 }
 
+// The status of a request whose client left before there was an answer (the number nginx uses)
+const CLIENT_CLOSED_REQUEST = 499;
+
 class PrometheusExporter {
   constructor(options = {}) {
     this.options = {
@@ -193,35 +196,23 @@ class PrometheusExporter {
       // Get request size
       const requestSize = parseInt(ctx.request.headers['content-length'] || 0);
 
-      try {
-        // Continue pipeline
-        if (typeof next === 'function') await next();
-
-        // Record metrics on success
+      // Count the request when its answer is out. next() returns earlier: it does not wait
+      // for the action, and an error is only turned into its status after it has passed here.
+      const response = ctx.response;
+      response.once('close', () => {
         const duration = (Date.now() - startTime) / 1000; // Convert to seconds
-        const method = ctx.request.method;
-        const status = ctx.response.statusCode || 200;
-        const responseSize = parseInt(ctx.response.getHeader('content-length') || 0);
+        const status = response.headersSent ? response.statusCode : CLIENT_CLOSED_REQUEST;
+        const responseSize = parseInt(response.getHeader('content-length') || 0);
 
-        self._recordRequest(method, requestPath, status, duration, requestSize, responseSize);
-
-      } catch (error) {
-        // Record error metrics
-        const duration = (Date.now() - startTime) / 1000;
-        const method = ctx.request.method;
-        const status = 500;
-
-        self._recordRequest(method, requestPath, status, duration, requestSize, 0);
-
-        throw error; // Re-throw for error handling middleware
-
-      } finally {
         self.httpRequestsInFlight--;
-
         if (self.activeRequestsGauge) {
           self.activeRequestsGauge.dec();
         }
-      }
+
+        self._recordRequest(ctx.request.method, requestPath, status, duration, requestSize, responseSize);
+      });
+
+      if (typeof next === 'function') await next();
     };
   }
 

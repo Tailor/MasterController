@@ -26,6 +26,21 @@ const LOG_LEVEL_NAMES = {
   4: 'FATAL'
 };
 
+// A webhook that does not answer is given up after this time
+const WEBHOOK_TIMEOUT_MS = 10000;
+
+// So many different errors of one code are written within dedupeWindowMs; the rest is only counted
+const DIFFERENT_ERRORS_PER_CODE = 20;
+
+/** What makes two errors of the same code different: their text and the place they come from. */
+function errorFingerprint(data) {
+  const cause = data.originalError || (data.error instanceof Error ? data.error : null);
+  const text = cause ? cause.message : data.error;
+  const stack = String((cause && cause.stack) || data.stack || '');
+  const place = (stack.match(/^\s+at .*$/m) || [''])[0].trim();
+  return [data.message, text, place].join('\n').slice(0, 1000);
+}
+
 class MasterErrorLogger {
   constructor(options = {}) {
     this.options = {
@@ -66,9 +81,8 @@ class MasterErrorLogger {
    * Log an error
    */
   log(data = {}) {
-    const level = typeof data.level === 'string'
-      ? LOG_LEVELS[data.level.toUpperCase()] || LOG_LEVELS.ERROR
-      : data.level || LOG_LEVELS.ERROR;
+    const level = (typeof data.level === 'string' ? LOG_LEVELS[data.level.toUpperCase()] : data.level)
+      ?? LOG_LEVELS.ERROR;
 
     // Check log level threshold
     if (level < this.options.level) {
@@ -80,7 +94,7 @@ class MasterErrorLogger {
       return;
     }
 
-    // Deduplicate repeated entries within the window.
+    // Deduplicate repeated entries within the window: the same code, text and place.
     // v2.1.1: dedup can be extended to WARN via `dedupeLevel: 'warn'`
     // (default remains 'error'). Prior versions only dedup'd at ERROR, so
     // a flood of CSRF-invalid / rate-limit-triggered WARN logs (10k rps ×
@@ -94,21 +108,26 @@ class MasterErrorLogger {
     if (level >= dedupeMinLevel) {
       const now = Date.now();
       const recent = this._recentErrors.get(code);
+      const fingerprint = errorFingerprint(data);
       if (recent && (now - recent.firstSeen) < this.options.dedupeWindowMs) {
-        recent.count++;
         recent.lastSeen = now;
-        return; // Suppress duplicate
+        if (recent.seen.has(fingerprint) || recent.seen.size >= DIFFERENT_ERRORS_PER_CODE) {
+          recent.count++;
+          return; // Suppress duplicate
+        }
+        recent.seen.add(fingerprint);
+      } else {
+        // Flush summary of previous burst if there was one
+        if (recent && recent.count > 1) {
+          const summary = this._formatLogEntry({
+            code: code,
+            message: `Suppressed ${recent.count - 1} duplicate entries of ${code} (${recent.lastSeen - recent.firstSeen}ms window)`,
+            level: LOG_LEVELS.WARN
+          }, LOG_LEVELS.WARN);
+          this._dispatch(summary);
+        }
+        this._recentErrors.set(code, { count: 1, firstSeen: now, lastSeen: now, seen: new Set([fingerprint]) });
       }
-      // Flush summary of previous burst if there was one
-      if (recent && recent.count > 1) {
-        const summary = this._formatLogEntry({
-          code: code,
-          message: `Suppressed ${recent.count - 1} duplicate entries of ${code} (${recent.lastSeen - recent.firstSeen}ms window)`,
-          level: LOG_LEVELS.WARN
-        }, LOG_LEVELS.WARN);
-        this._dispatch(summary);
-      }
-      this._recentErrors.set(code, { count: 1, firstSeen: now, lastSeen: now });
 
       // Prevent unbounded growth — evict stale entries
       if (this._recentErrors.size > 100) {
@@ -431,35 +450,33 @@ function createLogRocketBackend(logRocketInstance) {
 }
 
 /**
- * Custom webhook backend
+ * Custom webhook backend. The promise settles when the target has answered or failed,
+ * so flushAsync() can wait for it. A failing target never reaches the app.
  */
 function createWebhookBackend(webhookUrl) {
-  return async (entry) => {
-    try {
-      const url = new URL(webhookUrl);
-      const client = url.protocol === 'https:' ? https : http;
+  return (entry) => new Promise((resolve, reject) => {
+    const url = new URL(webhookUrl);
+    const client = url.protocol === 'https:' ? https : http;
+    const data = Buffer.from(JSON.stringify(entry));
 
-      const data = JSON.stringify(entry);
-
-      const options = {
-        hostname: url.hostname,
-        port: url.port,
-        path: url.pathname + url.search,
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': data.length
-        }
-      };
-
-      const req = client.request(options);
-      req.write(data);
-      req.end();
-
-    } catch (error) {
-      console.error('[MasterErrorLogger] Webhook failed:', error.message);
-    }
-  };
+    const req = client.request(url, {
+      method: 'POST',
+      timeout: WEBHOOK_TIMEOUT_MS,
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': data.length
+      }
+    }, (res) => {
+      res.on('error', reject);
+      res.on('end', () => (res.statusCode < 400 ? resolve() : reject(new Error(`the target answered ${res.statusCode}`))));
+      res.resume();   // an answer that nobody reads keeps the connection open
+    });
+    req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error(`no answer within ${WEBHOOK_TIMEOUT_MS / 1000} seconds`)));
+    req.end(data);
+  }).catch((error) => {
+    console.error('[MasterErrorLogger] Webhook failed:', error.message || error.code);
+  });
 }
 
 // Singleton instance

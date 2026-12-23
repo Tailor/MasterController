@@ -37,7 +37,7 @@ master.auth.addCookie('cookie', {
 master.auth.setDefaultScheme('bearer');     // DefaultAuthenticateScheme (the first one you add, unless you set it)
 
 master.auth.addPolicy('AdminOnly', { roles: ['admin'] });                          // any of the roles
-master.auth.addPolicy('Verified', { claims: { email_verified: 'true' } });         // all claims must match; compared as text
+master.auth.addPolicy('Verified', { claims: { email_verified: true } });           // all claims must match. true: the claim is there and not false; other values are compared as text
 master.auth.addPolicy('Senior', (user, requestObject) => Number(user.findFirst('level')) >= 5);
 ```
 
@@ -139,7 +139,7 @@ export default class SessionController {
 
 - `this.db` is a service your app registered (`master.addScoped('db', AppContext)`); replace it with your own lookup.
 - `signIn(…, { scheme: 'cookie', isPersistent: false })` gives a cookie of at most 24 hours, and `maxAgeMs` sets another
-  life for this one sign-in. Set `slidingExpiration: false` on the scheme when short sign-ins must stay short.
+  life for this one sign-in. While it is used it is renewed for the same time again. Set `slidingExpiration: false` on the scheme when a sign-in must end after its time in any case.
 - `signOut()` removes the cookie from the browser. The server keeps no list of sign-ins, so a copy of the cookie, or a
   JWT, stays valid until it expires. Use a short `expiresIn`, or check a value of your own in a policy, when you need to
   end a sign-in at once.

@@ -219,10 +219,10 @@ class MasterTimeout {
      * Start timeout tracking for request
      *
      * @param {Object} ctx - Request context
-     * @returns {String|null} - Request ID or null if disabled/error
+     * @returns {String|null|undefined} - Request ID, null if disabled, undefined when there are too many
+     *   active requests and this one was answered with 503
      * @throws {TypeError} If ctx is not an object
      * @throws {Error} If ctx.response is missing
-     * @throws {Error} If max active requests exceeded
      */
     startTracking(ctx) {
         if (!this.enabled) {
@@ -525,6 +525,7 @@ class MasterTimeout {
 
             try {
                 requestId = $that.startTracking(ctx);
+                if (requestId === undefined) return; // load shedding: the 503 is sent, the action must not run
                 ctx.requestId = requestId;
 
                 if (typeof next === 'function') await next();

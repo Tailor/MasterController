@@ -184,33 +184,19 @@ class MasterCors{
 	}
 
 	configureAllowedHeaders(){
-		const requestheader =this.request.headers["access-control-request-headers"];
-		const $that =this;
-		if(this.options.allowedHeaders){
+		const allowed = this.options.allowedHeaders;
 
-			if($that.options.allowedHeaders === true){
-				// get Access-Control-Request-Headers
-				$that.request.headers['access-control-allow-headers'] = requestheader;
-				this.setHeader("access-control-allow-headers", "*");
-			}
+		// Allow what the browser asks for by name: with cookies it does not accept "*"
+		if(allowed === true){
+			this.setHeader('access-control-allow-headers', this.request.headers['access-control-request-headers'] || '*');
+		}
 
-			// remove all headers
-			if($that.options.allowedHeaders === false){
-				delete $that.request.headers['access-control-allow-headers'];
-				this.removeHeader("access-control-allow-headers", "*");
-			}
+		if(typeof allowed === 'string' && allowed){
+			this.setHeader('access-control-allow-headers', allowed);
+		}
 
-			if(typeof $that.options.allowedHeaders === 'string'){
-				$that.request.headers['access-control-allow-headers'] = $that.options.allowedHeaders;
-				this.setHeader("access-control-allow-headers", $that.options.allowedHeaders);
-			}
-				
-			if(Array.isArray($that.options.allowedHeaders)){
-				const elements =$that.options.allowedHeaders.join(", ");
-				$that.request.headers['access-control-allow-headers'] = elements;
-				this.setHeader("access-control-allow-headers", elements);
-			}
-
+		if(Array.isArray(allowed)){
+			this.setHeader('access-control-allow-headers', allowed.join(", "));
 		}
 	}
 
@@ -245,10 +231,9 @@ class MasterCors{
 	}
 
 	configureMaxAge(){
-		if(this.options.maxAge){
-			if(typeof this.options.maxAge === "number"){
-				this.setHeader('access-control-allow-max-age', this.options.maxAge);
-			}
+		// Seconds a browser keeps the answer of a preflight request; 0 = ask every time
+		if(typeof this.options.maxAge === "number"){
+			this.setHeader('access-control-max-age', this.options.maxAge);
 		}
 	}
 

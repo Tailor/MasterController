@@ -2,10 +2,10 @@
 
 ## Status on 23 December 2026
 
-Every finding of this report, checked against the code of version 2.13.2. The report itself, below, is unchanged since 11 January 2026:
+Every finding of this report, checked against the code of version 2.14.0. The report itself, below, is unchanged since 11 January 2026:
 its line numbers, code samples and conclusion describe the code of that day.
 
-**Still open: Critical #3**, and one new point about filters (Critical #2). Until they are fixed, use the replacements named in the table.
+**All findings are fixed.** Critical #2 and #3 were only partly fixed before 2.14.0: update.
 
 | Finding | Status | In the code today |
 |---|---|---|
@@ -15,13 +15,13 @@ its line numbers, code samples and conclusion describe the code of that day.
 | Medium #1: path traversal in `renderPartial` | Fixed, by removal | As above. |
 | Medium #2: path traversal in `renderStyles`/`renderScripts` | Fixed, by removal | As above. |
 | Low #1: synchronous reads in `MasterHtml.js` | Fixed, by removal | As above. |
-| Critical #2: one filter for the whole app | Fixed; one new point open | Each controller object has its own lists, and several filters may match (`MasterActionFilters.js`, `beforeAction()`, `_findMatchingFilters()`). **Open:** do not spread checks that must all pass over several `beforeAction` filters. Put them into one filter, or use [`authorize`](AUTHENTICATION.md). |
+| Critical #2: one filter for the whole app | Fixed; completed in 2.14.0 | Each controller object has its own lists, and several filters may match (`MasterActionFilters.js`, `beforeAction()`, `_findMatchingFilters()`). They run one after the other, and the action starts when the last one has called `next()`. |
 | High #3: shadowed variable | Fixed | `_findMatchingFilters()` |
 | High #4: no error handling in filters | Fixed | `__callBeforeAction()`: the client gets `500` with the code `FILTER_ERROR`, the message goes to the log only. |
 | Medium #3: no async filters | Fixed | `__callBeforeAction()` awaits each filter. |
 | Medium #4: no time limit for filters | Fixed | `_executeWithTimeout()`, 5 seconds, then `500`. |
 | Low #2: shared emitter | Fixed | The emitter is made for each request (`MasterRouter.js`, `_call()`). |
-| **Critical #3: open redirect in `requireHTTPS()`** | **Partly open** | The `Host` header is no longer used: the address is built from `env.server.hostname`. The method is still not safe. Do not use `this.requireHTTPS()` or `this.isSecure()` in 2.13.2. Use the redirect of `SecurityEnforcement` ([security/README.md](../security/README.md#securityenforcement)), and `master.isRequestSecure(obj.request)` to ask whether a request came over HTTPS. |
+| Critical #3: open redirect in `requireHTTPS()` | Fixed; completed in 2.14.0 | The address is always at `env.server.hostname`, followed by the path and the query of the request. The `Host` header is not used. `this.isSecure()` asks `master.isRequestSecure()`, which believes `X-Forwarded-Proto` only from a trusted proxy. |
 | High #5: undefined variables in `redirectToAction` | Fixed | `MasterAction.js`, `redirectToAction()`; since 2.13.0 the target travels with the request and not on the router. |
 | High #6: path traversal in the view methods | Fixed, by removal | `returnView()`, `returnPartialView()` and the others come from the view engine. The framework reads no view files. An engine that takes a path from its caller must check it. |
 | High #7: synchronous reads in the view methods | Fixed, by removal | As above. |
@@ -31,14 +31,8 @@ its line numbers, code samples and conclusion describe the code of that day.
 Recommendations of Priority 4, "enforce security by default": **not done**. CSRF checks, the redirect to HTTPS, a content security policy and rate limits
 exist, but none is on until the app adds it. [SECURITY-QUICKSTART.md](SECURITY-QUICKSTART.md) shows how.
 
-The report also names nine helper methods of controllers as positive. Do not use these in 2.13.2:
-
-| Method | State | Use instead |
-|---|---|---|
-| `this.generateCSRFToken()` | Always throws. | `generateCSRFToken(obj.request.sessionId)` from `mastercontroller/security/SecurityMiddleware.js` |
-| `this.validateCSRF()` | Refuses every token. | `pipelineCsrf()` or `SecurityEnforcement` |
-| `this.validateRequest(schema)` | Does not check the body. | `static schemas`, see [MODEL_BINDING.md](MODEL_BINDING.md) |
-| `this.isSecure()`, `this.requireHTTPS()` | See Critical #3. | `master.isRequestSecure(obj.request)`, `SecurityEnforcement` |
+The report also names nine helper methods of controllers as positive. Six of them did not do their job before 2.14.0 and do now: `this.generateCSRFToken()`, `this.validateCSRF()`, `this.checkRateLimit()`, `this.validateRequest(schema)`, `this.isSecure()`
+and `this.requireHTTPS()`. How to use them is in [security/README.md](../security/README.md).
 
 ---
 

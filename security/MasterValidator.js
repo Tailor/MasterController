@@ -28,7 +28,8 @@ const REGEX_TIMEOUT_MS = 100;
 const SQL_INJECTION_PATTERNS = [
   /(\b(SELECT|INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|EXEC|EXECUTE|UNION|DECLARE)\b)/gi,
   /(--|;|\/\*|\*\/|xp_|sp_)/gi,
-  /('|(\\'))|("|(\\"))(\s|$)/gi,
+  // A quote, but not one between two letters: O'Brien, and O''Brien after sanitizeSQL()
+  /(?<![\p{L}\p{N}'])'|'(?![\p{L}\p{N}'])|"(\s|$)/gu,
   /(\bOR\b|\bAND\b).*?=.*?/gi,
   /(0x[0-9a-f]+)/gi
 ];
@@ -376,7 +377,8 @@ class MasterValidator {
       const resolved = path.resolve(basePath, normalized);
       const base = path.resolve(basePath);
 
-      if (!resolved.startsWith(base)) {
+      // With the separator: /data/uploads-private is not inside /data/uploads
+      if (resolved !== base && !resolved.startsWith(base.endsWith(path.sep) ? base : base + path.sep)) {
         return this._handleError('PATH_OUTSIDE_BASE', `${name} is outside allowed directory`, { input, basePath });
       }
 
@@ -412,13 +414,21 @@ class MasterValidator {
   }
 
   /**
-   * Validate route parameters
+   * Validate route parameters. A rule with `required: true` refuses a value that is missing or empty.
    */
   validateRouteParams(params, schema = {}) {
     const sanitized = {};
     const errors = [];
+    const given = params && typeof params === 'object' ? params : {};
+    const isMissing = (value) => value === undefined || value === null || value === '';
 
-    for (const [key, value] of Object.entries(params)) {
+    for (const [key, rules] of Object.entries(schema)) {
+      if (rules && rules.required && isMissing(given[key])) {
+        errors.push({ param: key, error: this._handleError('REQUIRED', `${rules.name || key} is required`).error });
+      }
+    }
+
+    for (const [key, value] of Object.entries(given)) {
       const rules = schema[key];
 
       if (!rules) {
@@ -426,6 +436,8 @@ class MasterValidator {
         sanitized[key] = escapeHTML(String(value));
         continue;
       }
+
+      if (rules.required && isMissing(value)) continue; // reported above
 
       let result;
 

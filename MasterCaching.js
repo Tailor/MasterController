@@ -171,6 +171,11 @@ export function compressionMiddleware({ threshold = 1024, level = 6, brotli = tr
 // Output cache
 // ---------------------------------------------------------------------------
 
+function hasSessionData(request) {
+    const session = request && request.session;
+    return !!session && typeof session === 'object' && Object.keys(session).length > 0;
+}
+
 export class OutputCache {
     constructor(master, { store } = {}) {
         this.master = master;
@@ -202,7 +207,11 @@ export class OutputCache {
         if (!policy.methods.includes(method)) return false;
         const h = (requestObject.request && requestObject.request.headers) || {};
         const authenticated = !!h.authorization || (requestObject.user && requestObject.user.isAuthenticated);
-        if (authenticated && !policy.cacheAuthenticated && !policy.varyByUser) return false;
+        if (!policy.cacheAuthenticated) {
+            if (authenticated && !policy.varyByUser) return false;
+            // A page made with this visitor's session belongs to this visitor
+            if (!authenticated && hasSessionData(requestObject.request)) return false;
+        }
         if (/no-store/i.test(String(h['cache-control'] || ''))) return false;
         return true;
     }
@@ -214,7 +223,9 @@ export class OutputCache {
         else if (Array.isArray(policy.varyByQuery)) qpart = policy.varyByQuery.map(k => `${k}=${JSON.stringify(query[k])}`).join('&');
         const hpart = (policy.varyByHeader || []).map(n => `${n}=${h[String(n).toLowerCase()] || ''}`).join('|');
         const upart = policy.varyByUser && requestObject.user ? `u=${requestObject.user.id || ''}` : '';
-        const raw = `${String(requestObject.type).toLowerCase()} /${requestObject.pathName || ''}?${qpart}#${hpart}#${upart}`;
+        // The path as it was sent: pathName is lowercased, and /item/AB is not /item/ab
+        const path = (requestObject.requrl && requestObject.requrl.pathname) || `/${requestObject.pathName || ''}`;
+        const raw = `${String(requestObject.type).toLowerCase()} ${path}?${qpart}#${hpart}#${upart}`;
         return 'oc:' + crypto.createHash('sha1').update(raw).digest('hex');
     }
     /** Serve a cached response if present. -> true when served. */
@@ -241,6 +252,7 @@ export class OutputCache {
         const key = this.key(requestObject, policy);
         const store = this._store();
         const headerName = this.headerName;
+        const mayStore = () => this.eligible(requestObject, policy);   // the action may have written to the session
         const record = (chunk, encoding) => {
             if (chunk === undefined || chunk === null || typeof chunk === 'function' || tooBig) return;
             const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof encoding === 'string' ? encoding : 'utf8');
@@ -263,7 +275,7 @@ export class OutputCache {
                 const headers = {};
                 for (const [k, v] of Object.entries(res.getHeaders())) { const lk = k.toLowerCase(); if (lk === 'set-cookie' || lk === headerName.toLowerCase() || lk === 'age' || lk === 'date' || lk === 'content-length' || lk === 'content-encoding' || lk === 'transfer-encoding' || lk === 'connection' || lk === 'keep-alive' || lk === 'vary') continue; headers[k] = v; }
                 const noStore = /no-store|private/i.test(String(res.getHeader('cache-control') || ''));
-                if (status === 200 && !res.getHeader('set-cookie') && !noStore && !tooBig) {
+                if (status === 200 && !res.getHeader('set-cookie') && !noStore && !tooBig && mayStore()) {
                     const body = Buffer.concat(chunks).toString('base64');
                     store.set(key, { status, headers, body, storedAt: Date.now() }, { ttlMs: (policy.duration || 60) * 1000, tags: policy.tags }).catch(() => { /* cache store failure must not affect the response */ });
                 }

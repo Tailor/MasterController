@@ -1,5 +1,12 @@
 // version 2.0 - FIXED: Instance-level filters, async support, multiple filters
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { logger } from './error/MasterErrorLogger.js';
+
+// The filter that is running, so that next() knows whose turn it ends.
+const currentTurn = new AsyncLocalStorage();
+
+/** The app has answered: no filter and no action may run after that. (A browser that left has not been answered.) */
+const isAnswered = (response) => Boolean(response && response.writableEnded);
 
 // HTTP Status Code Constants
 const HTTP_STATUS = {
@@ -296,12 +303,16 @@ class MasterActionFilters {
 	}
 
 	/**
-	 * Execute all matching before action filters
+	 * Execute the matching before action filters, one after the other.
+	 *
+	 * A filter lets the request through with next(). Until it does, neither the
+	 * next filter nor the action starts: a filter that answers (redirectTo,
+	 * returnError, …) or never calls next() ends the request there.
 	 * @private
 	 * @async
 	 * @param {Object} obj - Controller instance
 	 * @param {Object} request - Request object
-	 * @param {EventEmitter} emitter - Event emitter for next() calls
+	 * @param {EventEmitter} emitter - Starts the action, once the last filter called next()
 	 * @returns {Promise<void>}
 	 * @throws {Error} If any filter fails
 	 */
@@ -317,17 +328,37 @@ class MasterActionFilters {
 		const requestAction = this._normalizeAction(request.toAction);
 
 		// Execute all matching filters in order
-		for (const filter of matchingFilters) {
+		for (let i = 0; i < matchingFilters.length; i++) {
+			const filter = matchingFilters[i];
 			const startTime = Date.now();
+			const passed = Promise.withResolvers();
+			const turn = {
+				name: filter.name,
+				over: false,      // next() was called, the filter failed, or the answer was sent
+				response: request.response,
+				pass: () => {
+					// The action starts inside the last filter's next(), outside that filter's turn.
+					if (i === matchingFilters.length - 1) currentTurn.run(null, () => emitter.emit('controller'));
+					passed.resolve(true);
+				}
+			};
+			filter.that.__filterTurn = turn;
+			// Normal for an afterAction filter, too late for one that should come before the action
+			if (request.response && request.response.headersSent) {
+				logger.warn({
+					code: 'MC_FILTER_WARN_HEADERS_SENT',
+					message: 'Filter executing after headers already sent',
+					namespace: this.__namespace
+				});
+			}
 			try {
 				// FIXED: Add timeout protection (5 seconds default)
-				await this._executeWithTimeout(
+				await currentTurn.run(turn, () => this._executeWithTimeout(
 					filter.callBack,
 					filter.that,
 					[request],
-					emitter,
 					this._filterTimeout
-				);
+				));
 
 				// Record successful filter execution timing
 				const duration = Date.now() - startTime;
@@ -339,7 +370,10 @@ class MasterActionFilters {
 					duration,
 					filterType: 'before'
 				});
+
+				if (!turn.over && !(await this._waitForNext(turn, passed))) return;
 			} catch (error) {
+				turn.over = true; // a next() that comes after the failure starts nothing
 				const duration = Date.now() - startTime;
 
 				// FIXED: Proper error handling with metrics
@@ -361,6 +395,51 @@ class MasterActionFilters {
 				throw error;
 			}
 		}
+	}
+
+	/**
+	 * The filter has returned without next(). It either answered, or it calls next() later,
+	 * from a callback.
+	 * @private
+	 * @returns {Promise<boolean>} true once next() was called, false when the request ended
+	 */
+	async _waitForNext(turn, passed) {
+		const response = turn.response;
+		if (isAnswered(response) || !response || typeof response.once !== 'function') {
+			turn.over = true;
+			return false;
+		}
+		let grace;
+		const end = () => { turn.over = true; passed.resolve(false); };
+		// A browser that leaves does not stop work that has begun: the filter keeps its time to call next().
+		const ended = () => {
+			if (response.writableEnded) return end();
+			grace = setTimeout(end, this._filterTimeout);
+			grace.unref?.();
+		};
+		response.once('close', ended);
+		const reminder = setTimeout(() => logger.warn({
+			code: 'MC_FILTER_NO_NEXT',
+			message: `The beforeAction filter '${turn.name}' neither called next() nor sent an answer. The request waits.`,
+			namespace: this.__namespace
+		}), this._filterTimeout);
+		reminder.unref?.();
+		try {
+			return await passed.promise;
+		} finally {
+			clearTimeout(reminder);
+			clearTimeout(grace);
+			response.removeListener('close', ended);
+		}
+	}
+
+	/**
+	 * Check if controller has after action filters for this action
+	 * @private
+	 */
+	__hasAfterAction(obj, request) {
+		this._ensureFilterInit();
+		return this._findMatchingFilters(this._afterActionFilters, obj, request).length > 0;
 	}
 
 	/**
@@ -391,7 +470,6 @@ class MasterActionFilters {
 					filter.callBack,
 					filter.that,
 					[request],
-					null,
 					this._filterTimeout
 				);
 
@@ -432,43 +510,26 @@ class MasterActionFilters {
 	 * @param {Function} func - Filter callback to execute
 	 * @param {Object} context - Execution context (controller instance)
 	 * @param {Array} args - Arguments to pass to filter
-	 * @param {EventEmitter|null} emitter - Event emitter for next() calls
 	 * @param {number} timeout - Timeout in milliseconds
 	 * @returns {Promise<*>} Filter result
 	 * @throws {Error} If filter times out or throws error
 	 */
-	async _executeWithTimeout(func, context, args, emitter, timeout) {
+	async _executeWithTimeout(func, context, args, timeout) {
 		// Validate context exists
 		if (!context) {
 			throw new Error('Filter execution context is null or undefined');
 		}
 
-		// Validate request in args still has valid response
-		if (args[0] && args[0].response) {
-			const res = args[0].response;
-			if (res._headerSent || res.headersSent) {
-				logger.warn({
-					code: 'MC_FILTER_WARN_HEADERS_SENT',
-					message: 'Filter executing after headers already sent',
-					namespace: context.__namespace
-				});
-			}
-		}
-
-		// Store emitter in context for next() call
-		if (emitter) {
-			context.__filterEmitter = emitter;
-		}
-
+		let timer;
 		// Wrap execution in try-catch for synchronous errors
 		try {
 			return await Promise.race([
 				// Execute the filter
 				Promise.resolve(func.call(context, ...args)),
 				// Timeout promise
-				new Promise((_, reject) =>
-					setTimeout(() => reject(new Error(`Filter timeout after ${timeout}ms`)), timeout)
-				)
+				new Promise((_, reject) => {
+					timer = setTimeout(() => reject(new Error(`Filter timeout after ${timeout}ms`)), timeout);
+				})
 			]);
 		} catch (error) {
 			// Ensure error has stack trace
@@ -476,6 +537,8 @@ class MasterActionFilters {
 				error.stack = new Error().stack;
 			}
 			throw error;
+		} finally {
+			clearTimeout(timer);
 		}
 	}
 
@@ -709,7 +772,8 @@ class MasterActionFilters {
 
 	/**
 	 * Continue to the next filter or action
-	 * Call this from beforeAction filters to proceed with request execution
+	 * Call this from beforeAction filters to proceed with request execution.
+	 * It counts once per filter, and not at all once an answer has been sent.
 	 * @returns {void}
 	 * @example
 	 * this.beforeAction('index', function() {
@@ -721,15 +785,27 @@ class MasterActionFilters {
 	 * });
 	 */
 	next(){
-		if (this.__filterEmitter) {
-			this.__filterEmitter.emit("controller");
-		} else {
+		// A callback may have lost track of its filter: then it is the one whose turn it is.
+		const turn = currentTurn.getStore() || this.__filterTurn;
+		if (!turn) {
 			logger.warn({
 				code: 'MC_FILTER_WARN',
-				message: 'next() called but no emitter available',
+				message: 'next() called outside a beforeAction filter',
 				namespace: this.__namespace
 			});
+			return;
 		}
+		if (turn.over) return;
+		turn.over = true;
+		if (isAnswered(turn.response)) {
+			logger.warn({
+				code: 'MC_FILTER_NEXT_AFTER_ANSWER',
+				message: `The beforeAction filter '${turn.name}' called next() after an answer was sent. The action does not run.`,
+				namespace: this.__namespace
+			});
+			return;
+		}
+		turn.pass();
 	}
 }
 

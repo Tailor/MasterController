@@ -103,8 +103,10 @@ class MasterPipeline {
             throw new Error('Map configuration must be a function');
         }
 
-        // Create sub-pipeline for this branch
-        const branch = new MasterPipeline();
+        // Create sub-pipeline for this branch. What its own useError() handlers leave
+        // goes on to the handlers of this pipeline.
+        const branch = new MasterPipeline(this._master);
+        branch._isBranch = true;
         configure(branch);
 
         // Wrap branch in conditional middleware
@@ -113,9 +115,9 @@ class MasterPipeline {
 
             if (this._pathMatches(requestPath, path)) {
                 // Execute branch pipeline
-                await branch.execute(ctx);
-                // Stop if response already sent (e.g., auth rejection)
-                if (!ctx.response.headersSent && !ctx.response.writableEnded && typeof next === 'function') {
+                const completed = await branch.execute(ctx);
+                // Stop if the branch failed, or if a response was already sent (e.g., auth rejection)
+                if (completed && !ctx.response.headersSent && !ctx.response.writableEnded && typeof next === 'function') {
                     await next();
                 }
             } else {
@@ -169,9 +171,14 @@ class MasterPipeline {
      * Called internally by the framework for each request
      *
      * @param {Object} context - Request context
+     * @returns {Promise<boolean>} false when a middleware failed (its error has been handled)
+     * @throws An error of a map() branch that no handler of the branch has taken
      */
     async execute(context) {
         let index = 0;
+        let completed = true;
+        // On its way out of a branch, an error passes every middleware that awaits next()
+        const passedOn = new Set();
 
         // Create the next function for middleware chain
         const next = async () => {
@@ -191,6 +198,9 @@ class MasterPipeline {
                     await current.handler(context, next);
                 }
             } catch (error) {
+                completed = false;
+                if (passedOn.has(error)) throw error;
+                passedOn.add(error);
                 // Error occurred, run error handlers
                 await this._handleError(error, context);
             }
@@ -198,6 +208,7 @@ class MasterPipeline {
 
         // Start the pipeline
         await next();
+        return completed;
     }
 
     /**
@@ -208,9 +219,16 @@ class MasterPipeline {
      */
     async _handleError(error, context) {
         let errorIndex = 0;
+        let leaveBranch = false;
 
         const nextError = async () => {
             if (errorIndex >= this.errorHandlers.length) {
+                // The handlers of a branch come first, then those of the pipeline around it
+                if (this._isBranch) {
+                    leaveBranch = true;
+                    return;
+                }
+
                 // No more error handlers, log and send generic error
                 logger.error({
                     code: 'MC_ERR_UNHANDLED',
@@ -242,6 +260,7 @@ class MasterPipeline {
         };
 
         await nextError();
+        if (leaveBranch) throw error;
     }
 
     /**
@@ -281,8 +300,11 @@ class MasterPipeline {
      * Async because the body uses fs.promises and (in v2.0) await import().
      * Callers should `await master.pipeline.discoverMiddleware('middleware')`.
      *
+     * A file that cannot be loaded stops the start: it may be the one that asks for a sign-in.
+     *
      * @param {String|Object} options - Folder path or options object
      * @returns {Promise<void>}
+     * @throws {Error} When a file cannot be loaded, or its register() fails
      */
     async discoverMiddleware(options) {
 
@@ -318,7 +340,7 @@ class MasterPipeline {
                     }
                     // Pattern 2: export default { register: (master) => {} }
                     else if (middleware && typeof middleware.register === 'function') {
-                        middleware.register(this._master);
+                        await middleware.register(this._master);
                     }
                     else {
                         logger.warn({
@@ -342,6 +364,7 @@ class MasterPipeline {
                         error: err.message,
                         stack: err.stack
                     });
+                    throw new Error(`Middleware ${folder}/${file} could not be loaded: ${err.message}`, { cause: err });
                 }
             }
         }

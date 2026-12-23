@@ -5,6 +5,8 @@ import EventEmitter from 'node:events';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 // REMOVED: Global currentRoute (race condition bug) - now stored in requestObject
+import { addFrameworkMethods, isFrameworkMethod } from './MasterControllerMethods.js';
+
 const tools = new toolClass();
 
 // Enhanced error handling
@@ -16,8 +18,6 @@ import { stringifyResponse } from './MasterJson.js';
 import { performanceTracker, errorHandlerMiddleware } from './error/MasterErrorMiddleware.js';
 
 // Security - Input validation and sanitization
-import { validator, detectPathTraversal, detectSQLInjection, detectCommandInjection } from './security/MasterValidator.js';
-import { escapeHTML } from './security/MasterSanitizer.js';
 import fs from 'node:fs';
 
 const isDevelopment = process.env.NODE_ENV !== 'production' && process.env.master === 'development';
@@ -48,6 +48,23 @@ const HTTP_METHODS = {
     OPTIONS: 'options'
 };
 
+// MIME types of files in public/ (addMimeList() adds to them)
+const DEFAULT_MIME_TYPES = {
+    html: 'text/html', htm: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript',
+    json: 'application/json', map: 'application/json', webmanifest: 'application/manifest+json',
+    txt: 'text/plain', md: 'text/markdown', csv: 'text/csv', ics: 'text/calendar', vtt: 'text/vtt', xml: 'application/xml',
+    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif',
+    svg: 'image/svg+xml', ico: 'image/x-icon', bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff',
+    woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf', eot: 'application/vnd.ms-fontobject',
+    mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', ogv: 'video/ogg',
+    mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', weba: 'audio/webm',
+    pdf: 'application/pdf', zip: 'application/zip', gz: 'application/gzip', tar: 'application/x-tar', wasm: 'application/wasm',
+    doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    rtf: 'application/rtf', epub: 'application/epub+zip'
+};
+
 // Router Configuration Constants
 const ROUTER_CONFIG = {
     ROUTE_ID_LENGTH: 4,
@@ -55,7 +72,8 @@ const ROUTER_CONFIG = {
     MAX_ROUTE_LENGTH: 2048
 };
 
-const ROUTE_PARAM_RE = /^:([A-Za-z_$][\w$]*)(?:\((.+)\))?$/;
+// 'v:version(int)': the text in front of the parameter, its name, its constraint
+const ROUTE_PARAM_RE = /^([^:]*):([A-Za-z_$][\w$]*)(?:\((.+)\))?$/;
 const UUID_PARAM_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PARAM_CONSTRAINTS = {
     int:      (v) => /^-?\d+$/.test(v) ? { ok: true, value: Number(v) } : { ok: false },
@@ -85,17 +103,25 @@ function originalPathSegments(requestObject) {
     }
 }
 
-/** ':id(int)' -> { name: 'id', constraint: 'int' } ; ':id' -> { name: 'id', constraint: null } */
+/**
+ * ':id(int)' -> { prefix: '', name: 'id', constraint: 'int' }
+ * 'v:version' -> { prefix: 'v', name: 'version', constraint: null }
+ */
 function parseRouteParam(segment) {
     const m = String(segment).match(ROUTE_PARAM_RE);
-    if (!m) return { name: String(segment).replace(':', ''), constraint: null };
-    return { name: m[1], constraint: m[2] ? m[2].trim() : null };
+    if (!m) return { prefix: '', name: String(segment).replace(':', ''), constraint: null };
+    return { prefix: m[1], name: m[2], constraint: m[3] ? m[3].trim() : null };
 }
 
-/** Evaluate a typed constraint against a raw path segment -> { ok, value }. */
-function checkParamConstraint(constraint, raw) {
-    if (raw === undefined || raw === null) return { ok: false };
-    const value = decodeURIComponent(String(raw));
+/** A path segment as text: 'O%27Brien' -> "O'Brien". One that is not valid percent-encoding stays as it is. */
+function decodeSegment(raw) {
+    const text = String(raw);
+    if (!text.includes('%')) return text;
+    try { return decodeURIComponent(text); } catch (_) { return text; }
+}
+
+/** Evaluate a typed constraint against a decoded route value -> { ok, value }. */
+function checkParamConstraint(constraint, value) {
     const lower = constraint.toLowerCase();
     if (PARAM_CONSTRAINTS[lower]) return PARAM_CONSTRAINTS[lower](value);
     let m;
@@ -111,7 +137,7 @@ function checkParamConstraint(constraint, raw) {
 /** Reject unknown constraint names at registration time (fail fast). */
 function validateRouteParamConstraints(path) {
     for (const seg of String(path).split('/')) {
-        if (!seg.startsWith(':')) continue;
+        if (!seg.includes(':')) continue;
         const p = parseRouteParam(seg);
         if (!p.constraint) continue;
         const lower = p.constraint.toLowerCase();
@@ -164,7 +190,11 @@ function validateRouteParamConstraints(path) {
                 // the router can try the next one; matched values are coerced.
                 const parsed = parseRouteParam(routeItem);
                 const paramName = parsed.name;
-                const paramValue = requestItem;
+                if (parsed.prefix && !requestPathList[i].startsWith(parsed.prefix)) {
+                    routePathList[i] = '\u0000';            // 'v:version' does not match '/2/items'
+                    continue;
+                }
+                const paramValue = sanitizeRouteParam(paramName, decodeSegment(requestItem.slice(parsed.prefix.length)));
                 if (parsed.constraint) {
                     const check = checkParamConstraint(parsed.constraint, paramValue);
                     if (!check.ok) {
@@ -176,12 +206,7 @@ function validateRouteParamConstraints(path) {
                     continue;
                 }
 
-                // Security: Sanitize route parameter
-                const sanitizedValue = sanitizeRouteParam(paramName, paramValue);
-
-                requestParams[paramName] = sanitizedValue;
-                // FIX: Use the request segment (not sanitizedValue) for route matching
-                // The route pattern should match against the actual request path
+                requestParams[paramName] = paramValue;
                 routePathList[i] = requestPathList[i];   // match on the lowercased segment
             }
         }
@@ -193,82 +218,31 @@ function validateRouteParamConstraints(path) {
  }
 
  /**
-  * Sanitize route parameter to prevent injection attacks
-  *
-  * Checks for and mitigates:
-  * - Path traversal attempts (../, ./)
-  * - SQL injection patterns
-  * - Command injection characters (; | & ` $ ( ))
-  *
-  * Logs security warnings when attacks are detected.
+  * Take the `..` parts out of a route value, so that an app which builds a file path from it
+  * stays in its folder. Every other value reaches the action as the visitor sent it: an app
+  * escapes it where it writes HTML and passes it to a query as a parameter.
   *
   * @param {string} paramName - Name of the route parameter
-  * @param {string} paramValue - Value to sanitize
-  * @returns {string} Sanitized parameter value
+  * @param {string} value - Decoded value
+  * @returns {string}
   *
   * @example
-  * sanitizeRouteParam("id", "123") // Returns: "123"
-  * sanitizeRouteParam("path", "../etc/passwd") // Returns: "etcpasswd" (dangerous parts removed)
+  * sanitizeRouteParam("file", "../etc/passwd") // Returns: "etc/passwd"
+  * sanitizeRouteParam("range", "v1..v2")       // Returns: "v1..v2"
   */
- const sanitizeRouteParam = function(paramName, paramValue) {
-    if (!paramValue || typeof paramValue !== 'string') {
-        return paramValue;
-    }
+ const sanitizeRouteParam = function(paramName, value) {
+    if (!value.includes('.') && !value.includes('%')) return value;
 
-    // Fast path: skip expensive regex checks for simple alphanumeric values
-    if (/^[a-zA-Z0-9_-]+$/.test(paramValue)) {
-        return paramValue;
-    }
+    // Also when a second decoding would bring the dots back
+    const parts = decodeSegment(value).split(/[\\/]/);
+    if (!parts.some((part) => /^\.{2,}$/.test(part))) return value;
 
-    // Check for path traversal attempts
-    const pathCheck = detectPathTraversal(paramValue);
-    if (!pathCheck.safe) {
-        logger.warn({
-            code: 'MC_SECURITY_PATH_TRAVERSAL',
-            message: 'Path traversal attempt detected in route parameter',
-            context: { param: paramName, value: paramValue }
-        });
-
-        // v2.1.1: single-pass replacement was non-idempotent — `....//`
-        // left `..//` because the outer dots collapsed inward. Repeatedly
-        // strip until stable so no `..` sequence can survive.
-        let cleaned = paramValue;
-        let prev;
-        do {
-            prev = cleaned;
-            cleaned = cleaned.replace(/\.\./g, '').replace(/\.\//g, '');
-        } while (cleaned !== prev);
-        return cleaned;
-    }
-
-    // Check for SQL injection attempts
-    const sqlCheck = detectSQLInjection(paramValue);
-    if (!sqlCheck.safe) {
-        logger.warn({
-            code: 'MC_SECURITY_SQL_INJECTION',
-            message: 'SQL injection attempt detected in route parameter',
-            context: { param: paramName, value: paramValue }
-        });
-
-        // Escape to prevent injection
-        return escapeHTML(paramValue);
-    }
-
-    // Check for command injection attempts
-    const cmdCheck = detectCommandInjection(paramValue);
-    if (!cmdCheck.safe) {
-        logger.warn({
-            code: 'MC_SECURITY_COMMAND_INJECTION',
-            message: 'Command injection attempt detected in route parameter',
-            context: { param: paramName, value: paramValue }
-        });
-
-        // Remove dangerous characters
-        return paramValue.replace(/[;&|`$()]/g, '');
-    }
-
-    // Basic sanitization for all params
-    return escapeHTML(paramValue);
+    logger.warn({
+        code: 'MC_SECURITY_PATH_TRAVERSAL',
+        message: 'Path traversal attempt detected in route parameter',
+        context: { param: paramName, value }
+    });
+    return parts.filter((part) => part && !/^\.{2,}$/.test(part)).join('/');
  }
 
  /**
@@ -279,6 +253,18 @@ function validateRouteParamConstraints(path) {
 const holdScope = function(requestObject, work){
     const scope = requestObject.scope || (requestObject.request && requestObject.request.__scope);
     if (scope && typeof scope.__hold === 'function') scope.__hold(work);
+};
+
+/** Resolves once the response has been ended, or its connection has closed. */
+const whenAnswered = function(response){
+    if (response.writableEnded || response.destroyed) return Promise.resolve();
+    return new Promise((resolve) => response.once('close', resolve));
+};
+
+const actionNotFound = function(requestObject){
+    const error = new Error(`Action '${requestObject.toAction}' not found in controller ${requestObject.toController}`);
+    error.code = 'MC_ERR_ACTION_NOT_FOUND';
+    return error;
 };
 
  /**
@@ -501,8 +487,9 @@ const __dispatchMatchedRoute = function(requestObject, emitter, route, root, isC
  * @param {Object} master - MasterControl instance (service registries)
  */
 const exposeServices = function(control, requestObject, master){
+    // Every own name, because addTransient() defines getters that are not enumerable.
     const names = new Set([
-        ...Object.keys(master.requestList || {}),
+        ...Object.getOwnPropertyNames(master.requestList || {}),
         ...Object.keys(master._scopedList || {}),
     ]);
     for (const name of names) {
@@ -516,6 +503,11 @@ const exposeServices = function(control, requestObject, master){
     }
 };
 
+
+/** Did the app register a service of this name? */
+const hasService = function(master, name){
+    return Object.hasOwn(master.requestList || {}, name) || Object.hasOwn(master._scopedList || {}, name);
+};
 
 /**
  * Validate route path format
@@ -534,7 +526,7 @@ function validateRoutePath(path) {
 
     // Check for invalid characters — outside typed-constraint bodies
     // (v2.4.0: ':code(regex:^[A-Z]{3}$)' legitimately contains ^ [ ] { }).
-    const withoutConstraints = String(path).split('/').map(seg => seg.startsWith(':') ? seg.replace(/\(.*\)$/s, '') : seg).join('/');
+    const withoutConstraints = String(path).split('/').map(seg => seg.includes(':') ? seg.replace(/\(.*\)$/s, '') : seg).join('/');
     if (/[<>{}[\]\\^`|]/.test(withoutConstraints)) {
         throw new Error(`Route path contains invalid characters: ${path}`);
     }
@@ -588,7 +580,7 @@ function validateIdentifier(name, type) {
  *
  * Ensures consistent route matching by:
  * - Converting path segments to lowercase
- * - Preserving parameter names (segments starting with :)
+ * - Preserving parameter names and constraints (from the : on)
  * - Removing leading/trailing slashes
  *
  * @param {string} path - Route path like "/Period/:periodId/Items/:itemId"
@@ -603,12 +595,10 @@ function normalizeRoutePath(path) {
     const segments = trimmed.split('/');
 
     const normalized = segments.map(segment => {
-        // Preserve parameter names (start with :)
-        if (segment.startsWith(':')) {
-            return segment;
-        }
-        // Lowercase path segments
-        return segment.toLowerCase();
+        // Lowercase path segments, preserve parameter names (from the : on)
+        const colon = segment.indexOf(':');
+        if (colon < 0) return segment.toLowerCase();
+        return segment.slice(0, colon).toLowerCase() + segment.slice(colon);
     });
 
     return normalized.join('/');
@@ -641,6 +631,7 @@ class MasterRouter {
         this._programmatic = new Map();
         this._named = new Map();
         this._minimalSeq = 0;
+        this.mimeTypes = Object.assign(Object.create(null), DEFAULT_MIME_TYPES);
     }
 
     /**
@@ -849,7 +840,7 @@ class MasterRouter {
 
                     add({
                         type: HTTP_METHODS.GET,
-                        path: normalizeRoutePath(routeName),
+                        path: normalizeRoutePath(routeName + "/new"),
                         toController :routeName,
                         toAction: "new",
                         constraint : null
@@ -938,11 +929,11 @@ class MasterRouter {
         const route = this._named.get(name);
         if (!route) throw new Error(`urlFor: no route named '${name}' (known: ${[...this._named.keys()].join(', ') || 'none'})`);
         const segs = String(route.path).split('/').map((seg) => {
-            const m = seg.match(/^:([A-Za-z_$][\w$]*)(?:\(.+\))?$/);
+            const m = seg.match(ROUTE_PARAM_RE);
             if (!m) return seg;
-            const v = params && params[m[1]];
-            if (v === undefined || v === null) throw new Error(`urlFor('${name}'): missing route parameter '${m[1]}'`);
-            return encodeURIComponent(String(v));
+            const v = params && params[m[2]];
+            if (v === undefined || v === null) throw new Error(`urlFor('${name}'): missing route parameter '${m[2]}'`);
+            return m[1] + encodeURIComponent(String(v));
         });
         let url = '/' + segs.filter((s, i) => !(i === 0 && s === '')).join('/');
         if (url !== '/' && url.endsWith('/')) url = url.slice(0, -1);
@@ -969,7 +960,8 @@ class MasterRouter {
     }
 
     /**
-     * Add MIME type mappings
+     * Add MIME type mappings. The usual types of the web are known without this;
+     * a type given here wins over the known one.
      *
      * @param {Object} mimeList - Object mapping file extensions to MIME types
      * @returns {void}
@@ -1019,9 +1011,8 @@ class MasterRouter {
     }
 
     _addMimeList(mimeObject){
-        const that = this;
-        if(mimeObject){
-            that.mimeTypes = mimeObject;
+        for (const [ext, type] of Object.entries(mimeObject || {})) {
+            this.mimeTypes[ext.replace(/^\./, '').toLowerCase()] = type;
         }
     }
 
@@ -1043,15 +1034,8 @@ class MasterRouter {
             return false;
         }
 
-        // FIXED: O(1) direct lookup instead of O(n) loop
-        // Remove leading dot if present for consistent lookup
-        const ext = fileExt.startsWith('.') ? fileExt.slice(1) : fileExt;
-
-        // Direct object access - constant time complexity
-        const type = this.mimeTypes[ext];
-
-        // Return the MIME type or false if not found
-        return type || false;
+        const ext = fileExt.replace(/^\./, '').toLowerCase();
+        return this.mimeTypes[ext] || false;
     }
 
     /**
@@ -1097,8 +1081,10 @@ class MasterRouter {
              Control = this._resolveController(currentRoute.root, requestObject.toController);
 
              if (!Control) {
+                 const notFound = new Error(`Controller not found: ${requestObject.toController}Controller`);
+                 notFound.code = 'MC_ERR_CONTROLLER_NOT_FOUND';
                  const error = handleControllerError(
-                     new Error(`Controller not found: ${requestObject.toController}Controller`),
+                     notFound,
                      requestObject.toController,
                      requestObject.toAction,
                      requestObject.pathName,
@@ -1110,9 +1096,13 @@ class MasterRouter {
                  return;
              }
 
-             tools.combineObjectPrototype(Control, this._master.controllerList);
+             addFrameworkMethods(Control, this._master.controllerList);
              Control.prototype.__namespace = Control.name;
              const control = new Control(requestObject);
+             // The action, before anything of the framework is set on the controller: an
+             // action may be called `options`, `user` or `next` like any other.
+             const action = control[requestObject.toAction];
+             control.next = this._master.controllerList.next || control.next;
              // DI services on `this` (ASP.NET-style): singletons, transients and the
              // request's scoped services resolve lazily through the request context.
              exposeServices(control, requestObject, this._master);
@@ -1126,18 +1116,31 @@ class MasterRouter {
 
              _callEmit.once(EVENT_NAMES.CONTROLLER, function(){
                 try {
+                    // The afterAction filters run once: when the action calls next(), or else
+                    // when it has ended and answered.
+                    let afterActionRan = false;
+                    const runAfterAction = () => {
+                        if (afterActionRan) return undefined;
+                        afterActionRan = true;
+                        return control.__callAfterAction(control, requestObject);
+                    };
                     control.next = function(){
-                        holdScope(requestObject, control.__callAfterAction(control, requestObject));
+                        holdScope(requestObject, runAfterAction());
                     }
 
-                    // Check if action exists
-                    if (typeof control[requestObject.toAction] !== 'function') {
-                        throw new Error(`Action '${requestObject.toAction}' not found in controller ${requestObject.toController}`);
+                    // Check if action exists. A method of the framework is not an action.
+                    if (typeof action !== 'function' || isFrameworkMethod(action)) {
+                        throw actionNotFound(requestObject);
                     }
 
                     // Wrap action with error handling
+                    let actionSucceeded = false;
                     const wrappedAction = errorHandlerMiddleware(
-                        control[requestObject.toAction],
+                        async function(...args){
+                            const returnValue = await action.apply(this, args);
+                            actionSucceeded = true;
+                            return returnValue;
+                        },
                         requestObject.toController,
                         requestObject.toAction
                     );
@@ -1160,6 +1163,9 @@ class MasterRouter {
                                     'Content-Length': Buffer.byteLength(json, 'utf8')
                                 });
                                 requestObject.response.end(json);
+                            }
+                            if (actionSucceeded && !afterActionRan && control.__hasAfterAction(control, requestObject)) {
+                                holdScope(requestObject, whenAnswered(requestObject.response).then(runAfterAction));
                             }
                             performanceTracker.end(requestId);
                             // MEMORY LEAK FIX: Clean up event listeners
@@ -1205,8 +1211,10 @@ class MasterRouter {
                  control.options = this._master.options ? this._master.options.all() : {};
                  control.configuration = this._master.configuration || null;
                  control.environment = this._master.environment || null;
-                 // v2.7.0: ILogger<T> with the controller as category
-                 control.logger = (this._master.logging && typeof this._master.logging.createLogger === "function") ? this._master.logging.createLogger(Control.name || requestObject.toController) : null;
+                 // v2.7.0: ILogger<T> with the controller as category. A service of the app named `logger` keeps its name.
+                 if (!hasService(this._master, 'logger')) {
+                     control.logger = (this._master.logging && typeof this._master.logging.createLogger === "function") ? this._master.logging.createLogger(Control.name || requestObject.toController) : null;
+                 }
                  control.urlFor = (name, params, opts) => this.urlFor(name, params, opts);   // v2.10.0 named routes
                  // v2.11.0: API version + culture/localizer on the controller; ReportApiVersions headers
                  control.apiVersion = requestObject.apiVersion || null;

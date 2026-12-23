@@ -15,9 +15,11 @@ import { handleTemplateError, sendErrorResponse } from './error/MasterBackendErr
 import { safeReadFile } from './error/MasterErrorMiddleware.js';
 import { logger } from './error/MasterErrorLogger.js';
 import { stringifyResponse } from './MasterJson.js';
+import { callFramework } from './MasterControllerMethods.js';
+import { parseRequestUrl } from './MasterRequest.js';
 
 // Security - CSRF, validation, sanitization
-import { generateCSRFToken, validateCSRFToken } from './security/SecurityMiddleware.js';
+import { SecurityMiddleware, generateCSRFToken, validateCSRFToken, sentCsrfToken } from './security/SecurityMiddleware.js';
 import { validator, validateRequestBody, sanitizeObject } from './security/MasterValidator.js';
 import { sanitizeUserHTML, escapeHTML } from './security/MasterSanitizer.js';
 
@@ -31,6 +33,12 @@ const HTTP_STATUS = {
 	PAYLOAD_TOO_LARGE: 413,
 	INTERNAL_ERROR: 500
 };
+
+// The limits of checkRateLimit(): one counter for each action and limit
+const actionLimiters = new Map();
+
+/** The id of the visitor's session; the session middleware keeps it on the request. */
+const sessionIdOf = (requestObject) => (requestObject && (requestObject.request?.sessionId || requestObject.sessionId || requestObject.session?.id)) || null;
 
 class MasterAction{
 
@@ -162,7 +170,7 @@ class MasterAction{
 					size: byteSize,
 					maxSize: MasterAction.MAX_RESPONSE_SIZE
 				});
-				this.returnError(HTTP_STATUS.PAYLOAD_TOO_LARGE, 'Response payload too large');
+				callFramework(this, 'returnError', HTTP_STATUS.PAYLOAD_TOO_LARGE, 'Response payload too large');
 				return;
 			}
 
@@ -183,7 +191,7 @@ class MasterAction{
 
 			// Attempt to send error response if possible
 			if (this._isResponseReady()) {
-				this.returnError(HTTP_STATUS.INTERNAL_ERROR, 'Internal server error');
+				callFramework(this, 'returnError', HTTP_STATUS.INTERNAL_ERROR, 'Internal server error');
 			}
 		}
 	}
@@ -202,7 +210,7 @@ class MasterAction{
 		if (typeof httpStatus !== 'number' || httpStatus < 100 || httpStatus > 599) {
 			throw new RangeError(`returnJsonStatus: httpStatus must be a number 100..599; got ${httpStatus}`);
 		}
-		return this.returnJson(data, { status: httpStatus });
+		return callFramework(this, 'returnJson', data, { status: httpStatus });
 	}
 
 	// returnPartialView() removed - handled by view engine (register via master.useView())
@@ -220,11 +228,11 @@ class MasterAction{
 
 		// Validate referer is same-origin or allowed domain
 		if (referer && this._isValidRedirectUrl(referer)) {
-			this.redirectTo(referer);
+			callFramework(this, 'redirectTo', referer);
 		} else if (fallback !== undefined) {
-			this.redirectTo(fallback);
+			callFramework(this, 'redirectTo', fallback);
 		} else {
-			this.redirectTo("/");
+			callFramework(this, 'redirectTo', "/");
 		}
 	}
 
@@ -280,7 +288,8 @@ class MasterAction{
 	}
 
 	/**
-	 * Redirects to another route via HTTP 302
+	 * Redirects to another route via HTTP 302. A slash at the end of the path is left out,
+	 * except for the home page: '/'.
 	 * @param {string} url - Target URL path
 	 * @param {Object} [obj={}] - Optional parameters (id goes to path, others to query string)
 	 * @returns {void}
@@ -292,7 +301,7 @@ class MasterAction{
 		try {
 			this._validateRedirectUrl(url);
 
-			const parseUrl = url.replace(/\/$/, "");
+			const parseUrl = url === "/" ? "" : url.replace(/\/$/, "");
 			const queryParams = [];
 			let idParam = null;
 
@@ -312,6 +321,8 @@ class MasterAction{
 			let finalUrl = parseUrl;
 			if (idParam) {
 				finalUrl = `${finalUrl}/${idParam}`;
+			} else if (finalUrl === "") {
+				finalUrl = "/";
 			}
 			if (queryParams.length > 0) {
 				finalUrl = `${finalUrl}?${queryParams.join('&')}`;
@@ -329,7 +340,7 @@ class MasterAction{
 				message: error.message,
 				url
 			});
-			this.returnError(HTTP_STATUS.BAD_REQUEST, 'Invalid redirect URL');
+			callFramework(this, 'returnError', HTTP_STATUS.BAD_REQUEST, 'Invalid redirect URL');
 		}
 	}
 	
@@ -402,8 +413,8 @@ class MasterAction{
 	 * if (!this.safeReturnJson({ data })) { logger.warn('Response already sent'); }
 	 */
 	safeReturnJson(data){
-		if (this.waitUntilReady()) {
-			this.returnJson(data);
+		if (callFramework(this, 'waitUntilReady')) {
+			callFramework(this, 'returnJson', data);
 			return true;
 		}
 		logger.warn({
@@ -448,50 +459,62 @@ class MasterAction{
       code: 'MC_METRIC_TIMING',
       metric,
       duration,
-      requestId: this.getRequestId(),
+      requestId: callFramework(this, 'getRequestId'),
       path: this.__requestObject?.pathName
     });
   }
 
   /**
-   * Check if request should be rate limited
+   * Count this request against a limit of its own: `max` requests per `window` for each
+   * visitor and action. When the app has set `master.rateLimiter`, its check(ip, path) decides.
+   * @param {Object} [limit]
+   * @param {number} [limit.max=100] - Requests allowed in one window
+   * @param {number} [limit.window=60000] - The window in milliseconds
+   * @param {string} [limit.key] - Count by this instead of the visitor's address, such as an account name
    * @returns {boolean} True if request allowed
    * @example
-   * if (!this.checkRateLimit()) {
+   * if (!this.checkRateLimit({ max: 5, window: 60000 })) {
    *   return this.returnError(429, 'Too many requests');
    * }
    */
-  checkRateLimit() {
-    // Hook for rate limiting middleware
-    if (MasterAction._master.rateLimiter) {
-      const clientIp = this.__requestObject?.request?.headers?.['x-forwarded-for'] ||
-                      this.__requestObject?.request?.connection?.remoteAddress;
-      return MasterAction._master.rateLimiter.check(clientIp, this.__requestObject?.pathName);
+  checkRateLimit({ max = 100, window = 60000, key } = {}) {
+    const master = MasterAction._master;
+    const requestObject = this.__requestObject;
+    const clientIp = master.getClientIp(requestObject.request);
+    if (master.rateLimiter) {
+      return master.rateLimiter.check(clientIp, requestObject.pathName);
     }
-    return true;
+    const name = `${requestObject.toController}#${requestObject.toAction}:${max}/${window}`;
+    let limiter = actionLimiters.get(name);
+    if (!limiter) {
+      limiter = new SecurityMiddleware({ name, rateLimitMax: max, rateLimitWindow: window, csrf: false, cors: false, headers: false });
+      actionLimiters.set(name, limiter);
+    }
+    const { allowed, resetAt } = limiter.countRequest(key === undefined ? `ip:${clientIp}` : `key:${key}`);
+    if (!allowed && this._isResponseReady()) {
+      requestObject.response.setHeader('Retry-After', Math.max(1, Math.ceil((resetAt - Date.now()) / 1000)));
+    }
+    return allowed;
   }
 
   // ==================== Security Methods ====================
 
   /**
-   * Generate CSRF token for forms
+   * Generate CSRF token for forms. It belongs to the visitor's session.
    * Usage: const token = this.generateCSRFToken();
+   * @throws {Error} Without a session
    */
   generateCSRFToken() {
-    const sessionId = this.__requestObject && this.__requestObject.session ? this.__requestObject.session.id : null;
-    return generateCSRFToken(sessionId);
+    return generateCSRFToken(sessionIdOf(this.__requestObject));
   }
 
   /**
-   * Validate CSRF token from request
+   * Validate the CSRF token of this request: the header X-CSRF-Token, the field _csrf of a
+   * form or JSON body, or ?_csrf=. A token is good for one request.
    * Usage: if (!this.validateCSRF()) { return this.returnError(403, 'Invalid CSRF token'); }
    */
   validateCSRF(token = null) {
-    // Get token from parameter, header, or body
-    const csrfToken = token ||
-                      this.__requestObject.headers['x-csrf-token'] ||
-                      (this.__requestObject.body && this.__requestObject.body._csrf) ||
-                      this.params._csrf;
+    const csrfToken = token || sentCsrfToken(this.__requestObject);
 
     if (!csrfToken) {
       logger.warn({
@@ -502,7 +525,7 @@ class MasterAction{
       return false;
     }
 
-    const validation = validateCSRFToken(csrfToken);
+    const validation = validateCSRFToken(csrfToken, sessionIdOf(this.__requestObject));
 
     if (!validation.valid) {
       logger.warn({
@@ -522,7 +545,7 @@ class MasterAction{
    * Usage: const result = this.validateRequest({ email: { type: 'email' }, age: { type: 'integer', min: 18 } });
    */
   validateRequest(schema = {}) {
-    const body = this.__requestObject.body || this.params || {};
+    const body = this.__requestObject.params?.formData || {};
     const result = validateRequestBody(body, schema);
 
     if (!result.valid) {
@@ -580,20 +603,20 @@ class MasterAction{
   }
 
   /**
-   * Check if request is secure (HTTPS)
+   * Check if request is secure (HTTPS). X-Forwarded-Proto counts only when a proxy of
+   * `master.trustedProxies` sent it.
    */
   isSecure() {
-    const req = this.__requestObject.request || this.__requestObject;
-    return req.connection.encrypted || req.headers['x-forwarded-proto'] === 'https';
+    return MasterAction._master.isRequestSecure(this.__requestObject.request);
   }
 
   /**
-   * Require HTTPS for this action
+   * Require HTTPS for this action: redirects to the same address (path and query) at
+   * env.server.hostname, never at the Host header of the request.
    * Usage: if (!this.requireHTTPS()) return;
-   * FIXED: Uses configured hostname, not unvalidated Host header
    */
   requireHTTPS() {
-    if (!this.isSecure()) {
+    if (!callFramework(this, 'isSecure')) {
       logger.warn({
         code: 'MC_SECURITY_HTTPS_REQUIRED',
         message: 'HTTPS required but request is HTTP',
@@ -612,12 +635,18 @@ class MasterAction{
           code: 'MC_CONFIG_MISSING_HOSTNAME',
           message: 'requireHTTPS called but no hostname configured in MasterAction._master.env.server.hostname'
         });
-        this.returnError(HTTP_STATUS.INTERNAL_ERROR, 'Server misconfiguration');
+        callFramework(this, 'returnError', HTTP_STATUS.INTERNAL_ERROR, 'Server misconfiguration');
         return false;
       }
 
-      const httpsUrl = `https://${configuredHost}${port}${this.__requestObject.pathName}`;
-      this.redirectTo(httpsUrl);
+      // The path always starts with a slash here, so nothing in it can become part of the host
+      const { pathname, search } = parseRequestUrl(this.__requestObject.request.url);
+      if (this._isResponseReady()) {
+        this.__requestObject.response.writeHead(HTTP_STATUS.REDIRECT, {
+          'Location': `https://${configuredHost}${port}/${pathname.replace(/^\/+/, '')}${search}`
+        });
+        this.__requestObject.response.end();
+      }
       return false;
     }
     return true;

@@ -56,18 +56,6 @@ master.pipeline.use(master.timeout.middleware());
 master.session.init({ secure: master.environmentType === 'production', sameSite: 'lax', regenerateInterval: Infinity });
 master.pipeline.use(SecurityEnforcement.middleware(SecurityEnforcement.init({ sanitizeInputs: false })));
 
-// Endings of the files in public/ and their types. Without this list they answer 500.
-master.router.addMimeList({
-    html: 'text/html; charset=utf-8',
-    css: 'text/css; charset=utf-8',
-    js: 'text/javascript; charset=utf-8',
-    json: 'application/json',
-    svg: 'image/svg+xml',
-    png: 'image/png',
-    jpg: 'image/jpeg',
-    ico: 'image/x-icon',
-    woff2: 'font/woff2'
-});
 
 // SIGTERM: finish the running requests, stop the background services, then exit
 master.useGracefulShutdown();
@@ -75,10 +63,7 @@ if (master.environmentType === 'production') {
     // Give the load balancer time to notice that the app is leaving
     master.lifetime.onStopping(() => new Promise((resolve) => setTimeout(resolve, 5_000)));
 }
-master.lifetime.onStopping(() => {
-    // A connection that never ends would keep the process alive
-    setTimeout(() => server.closeAllConnections(), 15_000).unref();
-});
+master.shutdownTimeoutMs = 20_000;      // connections that are still open after half of it are cut
 
 await master.startMVC('app');
 await master.start(server);
@@ -212,7 +197,7 @@ These parts of the framework keep their data in the memory of one process:
 |---|---|---|
 | `master.session` | A visitor who reaches the other process has no session. | Send each visitor always to the same process ("sticky"), or keep only the sign-in, in a signed cookie, as below. |
 | CSRF tokens | A token of one process is unknown to the other. | They belong to sessions: sticky as well. |
-| `pipelineRateLimit` | Each process counts for itself. | Limit in the proxy. |
+| `pipelineRateLimit` | Each process counts for itself. | Limit in the proxy, or use `RedisRateLimiter`, as below. |
 | Output cache and `master.cache` | Each process has its own copy; removing an entry removes it in one only. | Give them Redis, see [CACHING.md](docs/CACHING.md). |
 | Background services and queues | Each process runs all of them. | Run them in one process only, for example with a start setting of your own. |
 | Socket.IO | A message reaches only the visitors of one process. | Sticky connections and a Socket.IO adapter. |
@@ -225,8 +210,8 @@ Sign-ins do not need the session. The cookie scheme keeps them in the cookie its
 master.auth.addCookie('cookie', { secret: process.env.AUTH_COOKIE_SECRET });
 ```
 
-See [AUTHENTICATION.md](docs/AUTHENTICATION.md#cookie-options). The package contains `RedisSessionStore`, `RedisRateLimiter` and `RedisCSRFStore`, but in 2.13.2 they cannot take the place of the
-parts above: see [security/README.md](security/README.md#redis-adapters).
+See [AUTHENTICATION.md](docs/AUTHENTICATION.md#cookie-options). For one rate limit in all processes there is `RedisRateLimiter`: see
+[security/README.md](security/README.md#redis-adapters).
 
 ## Nginx
 
@@ -483,12 +468,11 @@ One Node.js process uses about one CPU core for your code. To use more, start mo
 
 **`502` all the time.** Does the app answer? `curl -i http://127.0.0.1:3000/health/live` on its machine. In a container, is `HOST` set to `0.0.0.0`?
 
-**`500` for every file in `public/`.** `master.router.addMimeList()` is missing.
 
-**Visitors are signed out at random.** Several processes without sticky sessions, or the app restarts, see [Several processes](#several-processes). Or `regenerateInterval` is not `Infinity`, see
-[Security quick start](docs/SECURITY-QUICKSTART.md#common-problems).
+**Visitors are signed out at random.** Several processes without sticky sessions, or the app restarts, see [Several processes](#several-processes).
 
-**The app does not stop, and is killed after the grace time.** An open connection keeps it: server-sent events, WebSockets. See `closeAllConnections()` in [server.js](#serverjs).
+**The app is killed after the grace time.** The grace time of Docker, Kubernetes or systemd must be longer than `master.shutdownTimeoutMs` and the `onStopping` handlers together. Open connections, such as server-sent events, use half of it: see
+[Shutdown sequence](docs/HOSTED_SERVICES.md#shutdown-sequence).
 
 **Memory keeps growing.** `node --inspect=127.0.0.1:9229 server.js` and compare two heap snapshots in Chrome's DevTools. The [memory monitor](monitoring/README.md#memory-monitor) logs the growth.
 

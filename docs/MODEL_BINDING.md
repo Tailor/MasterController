@@ -55,9 +55,12 @@ Limits on the size of a body are set for the whole app: `master.request.init({ m
 
 ### Values from the route
 
-`obj.params.<name>` and `route` schemas get the text as it stands in the address, **not decoded**: `/users/ann%40example.com` gives `ann%40example.com`. The router also changes some
-characters: `'`, `"`, `<` and `>` become HTML entities, `..` is removed, and `$`, `(`, `)`, `;`, `|` and backticks are removed when it takes the value for an attack. So use route parameters for ids and
-slugs, with a [constraint](#model-binding-validation--problemdetails-v240) such as `:id(int)`, decode others yourself with `decodeURIComponent()`, and send free text in the query or the body: those arrive as they were sent.
+`obj.params.<name>` and `route` schemas get the decoded text: `/users/ann%40example.com` gives `ann@example.com`, `/people/O%27Brien` gives `O'Brien`. Do not decode it again.
+
+- **It is what the visitor sent.** Like a value of the query or the body it may contain quotes, `<`, `>` and, sent as `%2F`, a `/`. Escape it where you write it into HTML, and use parameters in a query.
+- One thing is changed: when a value has a part `..`, the parts that are only dots are taken out, with their slashes (`../a` gives `a`). `v1..v2` stays. Still check a file name, see [Input](../security/README.md#input).
+- For ids and slugs use a [constraint](#model-binding-validation--problemdetails-v240) such as `:id(int)`: another value does not reach the action.
+- Text in front of a parameter belongs to the path: `/v:version/items` matches `/v2/items` and gives `version` = `2`.
 
 ## Who gets JSON errors
 

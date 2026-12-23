@@ -1,5 +1,87 @@
 # MasterController Changelog
 
+## 2.14.0 — what protects something protects it
+
+**Upgrade.** `npm install mastercontroller@^2.14.0`. This release repairs parts that did not do what
+their guides say. Each repair has a test that fails on 2.13.2. Read the list below first: some apps
+have to change something.
+
+### What an app may have to change
+
+- **Route values are decoded and otherwise as sent.** `obj.params.name` was percent-encoded, and
+  quotes, `<` and `>` were changed into HTML entities. Remove your own `decodeURIComponent()` for
+  them. If you write a route value into HTML by hand, escape it, like any other text of a visitor.
+- **A filter that does not call `next()` ends the request**, also when there are several filters for
+  one action. A filter that called `next()` before its check, or not at all while another one did,
+  now decides for itself.
+- **`afterAction` filters run.** They ran only when the action called `next()`. Look at old ones.
+- **An app does not start when a file of `discoverMiddleware()` cannot be loaded.** The error names
+  the file.
+- **A body or upload over its limit gets `413`, before the action runs.** A check of the size in the
+  action is not reached any more. Uploads were answered with `500`; other bodies closed the connection.
+- **`resources()` makes `/things/new`.** It no longer reaches `show`. A controller without an action
+  `new` leaves it out with `{ except: ['new'] }`; otherwise the address answers `500`, "action not
+  found", as `/things/:id/edit` does without `edit`.
+- **An action may have the name of a framework method, and wins.** If you have such an action and
+  also call the framework's method of that name in the same controller, rename the action.
+- **The output cache leaves out requests whose session has data**, unless the policy has
+  `cacheAuthenticated: true`.
+- **An unknown `preset` of `CSPConfig` throws.**
+- **A policy with `{ claims: { x: true } }` is not met by a claim with the value `false`.**
+- **`maxAge` of `master.cors.init()` works now.** Browsers remember the answer for that long.
+- **`shutdownTimeoutMs` covers the whole stop.** Answers that are still open after half of it are cut.
+
+### Security
+
+- **Filters.** Several `beforeAction` filters of one action run one after the other, and the action
+  starts when the last one has called `next()`. A `next()` after an answer starts nothing.
+- **`this.requireHTTPS()` and `this.isSecure()`.** The redirect always leads to the configured host,
+  with the path and the query of the request. `X-Forwarded-Proto` counts only from a trusted proxy.
+- **Rate limits.** Every `pipelineRateLimit()` counts for itself and reads `master.trustedProxies`.
+  `this.checkRateLimit()` limits: `{ max, window, key }`.
+- **Redis.** `RedisRateLimiter` limits, and counts visitors behind a trusted proxy. The middleware of
+  `RedisCSRFStore` refuses a write without the token of its session.
+- **CSRF in controllers.** `this.generateCSRFToken()` and `this.validateCSRF()` work with the session.
+- **Sign-ins.** A sign-in with `isPersistent: false`, or a `maxAgeMs` of its own, is renewed for its
+  own time and not for the longest time of the scheme.
+- **Output cache.** Paths that differ in upper and lower case are different pages.
+- **HTML from visitors.** `sanitizeUserHTML()` reads the text tag by tag and writes it again from what
+  it understood. Its time grows with the length of the text only.
+- **`sanitizeFilePath()`** compares whole folder names.
+- **Content security policy.** `createProductionCSP()` and the others have the preset of their name,
+  whatever `NODE_ENV` is. A source added to one policy is not in the next one.
+- **Log redaction** also covers the finished message, lists and scopes.
+- **Middleware.** `discoverMiddleware()` fails when a file cannot be loaded.
+
+### Repairs
+
+- **Sessions survive the timed change of their id.** The old id opens the same session for 30 more
+  seconds, for requests that were already on their way. An id that the app changes with
+  `regenerate()`, or ends with `destroy()`, is invalid at once.
+- **`redirectTo('/')`** leads to the start page.
+- **Uploads.** A refused upload leaves no file behind. `maxTextSize` holds for `text/plain`.
+- **CORS.** `maxAge` is sent under its right name. `allowedHeaders: true` allows the headers that the
+  browser asks for, also with cookies.
+- **`pipeline.map()`.** An error in a branch reaches the app's `useError()` handlers, after those of
+  the branch.
+- **Files in `public/`** have their types without `addMimeList()`, which now adds to the list.
+- **Routes.** `/v:version/items` gives `version`.
+- **HTTPS.** The server offers HTTP/1.1 only, which is what it speaks; an `h2` in the list is left out.
+- **Services.** `addTransient()` services are on `this`. A service of yours named `logger` wins.
+- **Validation.** `validateRequestBody()` and `validateRouteParams()` report a missing required field.
+  `this.validateRequest()` checks the body. `detectSQLInjection()` accepts `O'Brien`.
+- **Shutdown.** `master.stop()` does not wait for ever for an open answer. Jobs of the queue that have
+  not begun are rejected with `MC_QUEUE_CLOSED`. A failed job that nobody awaits does not end the
+  process.
+- **Too many requests at once.** With the timeout middleware, a request that gets `503` does not run
+  its action.
+- **The error log** writes different errors that share a code, keeps the level `DEBUG`, and calls an
+  action or controller "not found" only when it is. `createWebhookBackend()` survives a target that
+  cannot be reached, and sends every character.
+- **Metrics.** `PrometheusExporter` has the status and the time of the answer.
+- **Configuration.** A file that is not valid JSON is reported with `MC_CONFIG_SOURCE_FAILED`.
+- **`obj.temp.add(name, undefined)`** says what is wrong.
+
 ## 2.13.2 — a request keeps its database until its work is done
 
 - **A browser that leaves no longer closes the database under a running action.** The scoped

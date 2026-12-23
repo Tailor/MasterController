@@ -146,26 +146,32 @@ export class LoggerFactory {
         return storage.run([...stack, state || {}], fn);
     }
 
-    _redactValue(key, value) {
+    /** A copy with the values of secret names replaced, at any depth, in lists too. */
+    _redactValue(key, value, parents = []) {
         if (this.redact.has(String(key).toLowerCase())) return '[REDACTED]';
-        if (value && typeof value === 'object' && !(value instanceof Date) && !Array.isArray(value)) {
-            const out = {};
-            for (const [k, v] of Object.entries(value)) out[k] = this._redactValue(k, v);
-            return out;
-        }
-        return value;
+        if (!value || typeof value !== 'object' || value instanceof Date || ArrayBuffer.isView(value)) return value;
+        if (value instanceof Error) return serializeError(value);
+        if (typeof value.toJSON === 'function') value = value.toJSON();
+        if (!value || typeof value !== 'object') return value;
+        if (parents.includes(value)) return '[Circular]';
+        const path = [...parents, value];
+        if (Array.isArray(value)) return value.map((item) => this._redactValue('', item, path));
+        const out = {};
+        for (const [k, v] of Object.entries(value)) out[k] = this._redactValue(k, v, path);
+        return out;
     }
 
     _emit(category, level, message, props, error) {
         if (!this._providers.length) return;
+        const properties = props ? this._redactValue('', props) : undefined;
         const entry = {
             timestamp: new Date().toISOString(),
             level,
             category,
-            message: render(message, props),
-            properties: props ? this._redactValue('', props) : undefined,
+            message: render(message, properties),   // a secret in "{password}" stays out of the text as well
+            properties,
             error: serializeError(error),
-            scope: LoggerFactory.currentScope(),
+            scope: this._redactValue('', LoggerFactory.currentScope()),
         };
         const scopeKeys = Object.keys(entry.scope);
         if (!scopeKeys.length) delete entry.scope;

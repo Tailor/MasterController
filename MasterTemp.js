@@ -77,6 +77,9 @@ class MasterTemp{
     _validateValue(data) {
         try {
             const jsonStr = JSON.stringify(data);
+            if (jsonStr === undefined) {
+                throw new TypeError(`A value of type ${typeof data} cannot be stored. Use null for "no value"`);
+            }
             if (jsonStr.length > TEMP_CONFIG.MAX_VALUE_SIZE) {
                 throw new Error(`Value exceeds maximum size (${TEMP_CONFIG.MAX_VALUE_SIZE} bytes)`);
             }

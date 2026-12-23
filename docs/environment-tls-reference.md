@@ -58,7 +58,7 @@ Settings of one environment are in `config/environments/env.<environment>.json`,
 | `minVersion` | `TLSv1.3` | `TLSv1.2` also lets older clients in. |
 | `ciphers` | Mozilla's "Intermediate" list | OpenSSL cipher list. |
 | `honorCipherOrder` | `true` | The server's order of ciphers counts. |
-| `alpnProtocols` | `["h2", "http/1.1"]` | The protocols offered to the client. **Set it to `["http/1.1"]`**, see below. |
+| `alpnProtocols` | `["http/1.1"]` | The protocols offered to the client. `h2` is left out, see below. |
 | `hsts` | `false` | Send `Strict-Transport-Security`. Only requests that came over TLS get it. |
 | `hstsMaxAge` | `31536000` (1 year) | Seconds. |
 | `hstsIncludeSubDomains` | `true` | |
@@ -67,10 +67,10 @@ Settings of one environment are in `config/environments/env.<environment>.json`,
 A certificate (`default` or an entry of `sni`) has either `keyPath` and `certPath`, or `pfxPath`. Optional: `caPath` for the chain and
 `passphrase` for an encrypted key. All paths are read when the server starts; use absolute paths.
 
-### Set `alpnProtocols`
+### HTTP/2
 
-The server speaks HTTP/1.1 only. With the default list it also offers `h2`, a browser chooses that, and the connection fails. So always set
-`"alpnProtocols": ["http/1.1"]`. When you pass credentials yourself, the key is called `ALPNProtocols`:
+The server speaks HTTP/1.1 only, so it offers nothing else. An `h2` in `alpnProtocols` is left out, with the warning `MC_TLS_NO_HTTP2` in the log: a browser would choose it, and the connection would fail. When you
+pass credentials yourself, the key is called `ALPNProtocols`:
 
 ```js
 import fs from 'node:fs';
@@ -79,7 +79,6 @@ import master from 'mastercontroller';
 const server = master.setupServer('https', {
   key: fs.readFileSync('/etc/ssl/site/key.pem'),
   cert: fs.readFileSync('/etc/ssl/site/fullchain.pem'),
-  ALPNProtocols: ['http/1.1'],
 });
 ```
 

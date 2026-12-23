@@ -49,31 +49,27 @@ master.backgroundQueue.enqueue(async (scope) => { await scope.mailer.sendWelcome
 
 ## The background queue
 
-- `enqueue()` returns a promise with the job's result. It rejects with the job's error, so always add a `.catch()`.
+- `enqueue()` returns a promise with the job's result. It rejects with the job's error, which is also in the log. Await it when you want to know.
 - One job runs at a time. Set `master.backgroundQueueConcurrency` before the first use of `master.backgroundQueue` for more.
 - At most 10,000 jobs wait. One more, and `enqueue()` throws.
-- The queue is in memory only. A job that still waits when the app stops is not run, and its promise never settles. Keep work that
-  must not be lost in a table, as `OutboxDispatcher` above does.
+- The queue is in memory only. When the app stops, the running job may finish. One that still waits is not run, and its promise rejects with the code `MC_QUEUE_CLOSED`, like that of a job added later.
+  Keep work that must not be lost in a table, as `OutboxDispatcher` above does.
 
 ## Shutdown sequence
 
 `master.stop()` (or SIGTERM with `useGracefulShutdown()`):
 
 1. `lifetime.stoppingSignal` aborts, then the `onStopping` handlers run, one after another. Each is awaited.
-2. `server.close()`: no new connections, idle keep-alive connections are closed, running requests may finish.
-3. Hosted services `stop()` in reverse order. All of them together get `shutdownTimeoutMs` (30 seconds), counted from here.
+2. `server.close()`: no new connections, idle keep-alive connections are closed, running requests may finish. After half of `shutdownTimeoutMs` the connections that are still open are cut.
+3. Hosted services `stop()` in reverse order. All of them together get what is left of `shutdownTimeoutMs`.
 4. The `onStopped` handlers.
+
+Steps 2 and 3 together take at most `shutdownTimeoutMs`, 30 seconds unless you set it.
 
 `stop()` may be called more than once; it runs once.
 
-**Step 2 has no time limit.** `shutdownTimeoutMs` covers step 3 only. A connection that stays open (server-sent events, a WebSocket,
-a very slow request) keeps `stop()` waiting. End such connections yourself in `onStopping`; as a last resort close everything there:
-
-```js
-master.lifetime.onStopping(() => {
-  setTimeout(() => master.server.closeAllConnections(), 20_000).unref();
-});
-```
+**Connections that never end**, such as server-sent events or a WebSocket, make step 2 use its whole half. End them yourself in `onStopping`; then the app stops at once, and their clients can be told to connect again. The log has
+`MC_HOST_CONNECTIONS_CUT` when some were cut. Node.js does not cut WebSockets there: they end with the process.
 
 **Behind a load balancer.** New connections are refused as soon as step 2 begins. To let the load balancer see the failing readiness
 check first ([Health endpoints](VERSIONING_LOCALIZATION_HEALTH.md#health-endpoints-addhealthchecks--maphealthchecks)), wait in an

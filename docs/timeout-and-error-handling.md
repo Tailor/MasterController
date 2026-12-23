@@ -107,21 +107,7 @@ master.map.get('/admin/timeouts', () => master.timeout.getStats(), { authorize: 
 With the timeout middleware, a request that arrives while 10,000 others are running gets `503` with `Retry-After: 1`. `master.timeout.setMaxActiveRequests(500)`
 sets another number.
 
-In 2.13.2 do not rely on it to take load off a database. Put a check of your own in front:
-
-```javascript
-let running = 0;
-master.pipeline.use(async (ctx, next) => {
-    if (running >= 500) {
-        ctx.response.writeHead(503, { 'Retry-After': '1' });
-        ctx.response.end();
-        return;
-    }
-    running++;
-    ctx.response.once('close', () => { running--; });
-    await next();
-});
-```
+Its action does not run, and neither does the middleware that you added after this one.
 
 ## Error answers
 

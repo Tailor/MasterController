@@ -53,10 +53,10 @@ An incoming `X-Request-Id` is used when it has 1 to 128 letters, digits, `.`, `_
 
 ## What is not redacted
 
-Redaction replaces the values of `properties` by their key, also in nested objects. It does not change:
+Redaction replaces values by their key: in `properties` and scopes, in nested objects and lists, and where a message has them in braces (`log.info('token {token}', { token })`). It does not change:
 
-- the finished message: `log.info('token {token}', { token })` writes the token into the text;
-- objects inside a list: `{ users: [{ password: '…' }] }`;
+- a secret that you put into the text yourself: `` log.info(`token ${token}`) ``;
+- a value whose key says nothing, such as `{ value: token }`;
 - an error's message and stack.
 
 Leave secrets out of messages. Add keys of your own, in lower case, with `master.logging.redact.add('iban')`.

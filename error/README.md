@@ -140,7 +140,7 @@ logger.warn({
 });
 ```
 
-There are `debug`, `info`, `warn`, `error` and `fatal`. Of the object, only `code`, `message`, `component`, `file`, `line`, `route`, `context`, `stack` and `originalError` (its stack) are used; other fields are dropped. (`debug` entries are written as `ERROR` in 2.13.2: use `info`.)
+There are `debug`, `info`, `warn`, `error` and `fatal`. Of the object, only `code`, `message`, `component`, `file`, `line`, `route`, `context`, `stack` and `originalError` (its stack) are used; other fields are dropped.
 
 Entries go to the console and as one JSON object per line to a file:
 
@@ -159,8 +159,8 @@ Entries go to the console and as one JSON object per line to a file:
 
 The environment variables are read when the module is loaded: set them before the app starts, not in its code.
 
-**Only the first of several errors with the same code is written within 5 seconds.** That keeps a flood out of the log. But all failed actions have the code `MC_ERR_CONTROLLER_EXCEPTION`, so an error in one action hides a
-different error in another one right after it. To see every error (each may then appear twice):
+**The same error is written once within 5 seconds.** That keeps a flood out of the log. Errors are the same when code, text and place are. Of one code at most 20 different errors are written in that time. How many were left out is written with the next
+error of that code. To see every error (each may then appear twice):
 
 ```javascript
 logger.options.dedupeWindowMs = 0;
@@ -209,7 +209,8 @@ logger.addBackend(createSentryBackend(Sentry));             // ERROR and FATAL o
 
 `createLogRocketBackend(LogRocket)` works the same way. Both create a new error object from the message, so the stack that the service shows is the logger's; the original one is not sent by `createSentryBackend`.
 
-Do not use `createWebhookBackend(url)` in 2.13.2: when the other side cannot be reached, it ends the process, and entries with letters such as `ü` arrive cut off. Use the function above.
+`createWebhookBackend(url)` sends every entry, whole and as JSON, with a `POST` to an address. When the other side cannot be reached or does not answer within 10 seconds, it writes a line to the console and goes on. Use a function of your own, as above, to
+choose what is sent.
 
 `await logger.flushAsync(2000)` waits for running targets, for example at the end of a script. `logger.getStats()` answers `{ sessionId, errorCount, sampleRate, backends, uptime }`.
 
