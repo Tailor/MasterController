@@ -1,5 +1,19 @@
 # MasterController Changelog
 
+## 2.16.1 — answers arrive through a proxy too
+
+**Upgrade.** `npm install mastercontroller@^2.16.1`. One repair. Nothing to change in an app.
+
+- **An answer that comes before the end of the body reaches the client through Next.js.** With `rewrites()`,
+  Next.js hangs up on its client as soon as it has the whole answer of the app, although the client is still
+  sending. The client then saw a broken connection, or a `502` when another proxy stood in front of Next.js.
+  Measured with 40 posts of 3 and 15 MB each: up to 34 of 40 answers were lost straight from Next.js 16.4.6, and
+  up to 7 of 40 behind another proxy. Now none is. It holds for every answer: a `413` of the framework, one from
+  your own middleware, and one from an action that does not read the body.
+- For this, the answer to a request with `X-Forwarded-Host` ends when the body is in, and after two seconds at
+  the latest. For your code it counts as sent at once: `response.writableEnded` and `response.headersSent` are
+  true, and a second answer is ignored. Requests without a proxy are answered as in 2.16.0.
+
 ## 2.16.0 — answers arrive
 
 **Upgrade.** `npm install mastercontroller@^2.16.0`. Smaller repairs again, each with a test that fails

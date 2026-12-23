@@ -10,6 +10,7 @@
  *  - an error whose text says "not found" is not reported as a missing controller
  *  - 2.15.0: the HTML error page has the status of the answer, and getStats() the limit that is set
  *  - 2.16.0: an answer that comes before the end of the body reaches the client, also when it closes the connection
+ *  - 2.16.1: through a proxy such an answer ends with the body, or after two seconds
  */
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -50,6 +51,14 @@ before(async () => {
         m.pipeline.use(m.timeout.middleware());
         m.map.post('/save', (o) => { ran.push('save'); return { got: Object.keys(o.params.formData?.fields || o.params.formData || {}).filter((k) => k !== '_rawBody'), files: Object.keys(o.params.formData?.files || {}) }; });
         m.map.post('/text', (o) => { ran.push('text'); return { length: o.params.formData.length }; });
+        m.map.post('/own', (o) => {
+            o.response.statusCode = 401;
+            o.response.end('no key');
+            ran.push([o.response.writableEnded, o.response.headersSent]);
+            o.response.end('twice');
+            o.response.write('and more');
+            return { not: 'sent' };
+        });
         m.map.get('/slow', async (o) => { ran.push('slow'); await new Promise((go) => held.push(go)); o.response.statusCode = 200; return { ok: true }; });
         m.map.get('/gone', async function () { await sleep(60); this.returnJsonStatus(404, { error: 'gone' }); });
         addController(m, 'words', WordsController, { '/words': 'index' });
@@ -152,6 +161,46 @@ test('the server waits half a minute for the rest of a body, and not when the cl
     gone.socket.destroy();
     await closed;
     assert.deepEqual(logged, []);
+});
+
+test('an answer to a proxy ends with the body, and after two seconds without it', { timeout: 10000 }, async (t) => {
+    const start = (path, type) => {
+        const seen = { socket: net.connect({ port, host: '127.0.0.1' }), text: '' };
+        seen.socket.on('data', (chunk) => { seen.text += chunk; });
+        seen.socket.write(`POST ${path} HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-Host: app.example\r\nContent-Type: ${type}\r\nContent-Length: 200000\r\n\r\n${'x'.repeat(5000)}`);
+        return seen;
+    };
+    for (const [path, type, status] of [
+        ['/save', 'text/plain', 413],
+        ['/save', 'json', 400],
+        ['/own', 'application/octet-stream', 401],
+        ['/nowhere', 'application/octet-stream', 404],
+    ]) {
+        const seen = start(path, type);
+        await sleep(60);
+        assert.equal(seen.text, '', `not before the body is in: ${path} ${type}`);
+        seen.socket.write('x'.repeat(195000));
+        while (!seen.text) await sleep(5);
+        // The connection goes on, with one answer to one request
+        seen.socket.write('GET /words HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
+        await once(seen.socket, 'close');
+        assert.deepEqual(seen.text.match(/HTTP\/1\.1 \d+/g), [`HTTP/1.1 ${status}`, 'HTTP/1.1 500'], `${path} ${type}`);
+        assert.doesNotMatch(seen.text, /twice|and more|"sent"/, 'the first answer counts');
+    }
+    assert.deepEqual(ran, [[true, true]], 'for the app it is answered at once');
+
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const arrived = new Promise((done) => master.server.once('request', done));
+    const slow = start('/own', 'application/octet-stream');
+    await arrived;
+    while (ran.length < 2) await new Promise((go) => setImmediate(go));
+    t.mock.timers.tick(1900);
+    await new Promise((go) => setImmediate(go));
+    assert.equal(slow.text, '');
+    t.mock.timers.tick(100);
+    await once(slow.socket, 'data');
+    assert.match(slow.text, /^HTTP\/1\.1 401 [^]*no key/);
+    slow.socket.destroy();
 });
 
 test('text/plain has the limit of maxTextSize', async () => {

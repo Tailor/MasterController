@@ -18,7 +18,7 @@ import SecurityEnforcement from './security/SecurityEnforcement.js';
 import { MasterPipeline } from './MasterPipeline.js';
 import { MasterTimeout } from './MasterTimeout.js';
 import { MasterRouter } from './MasterRouter.js';
-import { MasterRequest, RequestError, parseRequestUrl, closeAfterBody } from './MasterRequest.js';
+import { MasterRequest, RequestError, parseRequestUrl, closeAfterBody, endAfterBody } from './MasterRequest.js';
 import { MasterCors } from './MasterCors.js';
 import { MasterSocket } from './MasterSocket.js';
 import { MasterTemp } from './MasterTemp.js';
@@ -1729,6 +1729,7 @@ class MasterControl {
 
         try {
             closeAfterBody(req, res);
+            endAfterBody(req, res);
             const parsedUrl = parseRequestUrl(req.url);
             const pathname = parsedUrl.pathname;
 

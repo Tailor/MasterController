@@ -25,6 +25,7 @@ MasterController is an MVC server framework for Node.js. It has a middleware pip
 
 | Version | What changed |
 |---|---|
+| **2.16.1** | **Repair.** An answer that comes before the end of the body reaches the client through the rewrites of Next.js too. |
 | **2.16.0** | **Repairs.** An answer that comes before the end of the body, such as a `413`, reaches the client also when the connection ends with it. The log of the framework has the id of the request and the `errorId` of the answer. A configuration file that is missing for a moment keeps its values. **Read [what an app may have to change](CHANGELOG.md#2160--answers-arrive).** |
 | **2.15.0** | **Repairs.** A CSRF token survives the timed change of the session id, a refused body can be read by a page on another address, an action does not run when its client left half way, and a configuration file that breaks while the app runs keeps its last good values. A file without middleware in a folder of `discoverMiddleware()` stops the start. **Read [what an app may have to change](CHANGELOG.md#2150--small-things-as-described).** |
 | **2.14.0** | **Security and repairs.** Filters, `requireHTTPS()`, rate limits, the Redis limiter and CSRF store, claims policies, cleaning of HTML, the output cache and log redaction do what their guides say. Your own action wins over a framework method of the same name. Route values arrive decoded and unchanged. A body that is too large gets `413`. **Read [what an app may have to change](CHANGELOG.md#2140--what-protects-something-protects-it).** |
@@ -1807,7 +1808,7 @@ master.request.init({
 
 - A body over its limit is answered with `413` and the code `MC_REQ_BODY_TOO_LARGE`, before the action runs. An upload has the code `MC_REQ_UPLOAD_REFUSED`.
 - A `Content-Type` that cannot be read is answered with `400` and the code `MC_REQ_REFUSED`. A body without a `Content-Type`, or of another type such as `application/xml`, is left alone: `obj.params.formData` is missing, and your action reads `obj.request` itself. No limit above holds for it.
-- An answer may come before the body is complete. The client can read it, because the server goes on reading for up to 30 seconds and drops what comes. A connection that ends with the answer is closed after that.
+- An answer may come before the body is complete. The client can read it, because the server goes on reading for up to 30 seconds and drops what comes. A connection that ends with the answer is closed after that. For a request that comes through a proxy (`X-Forwarded-Host`), the answer ends when the body is in, or after two seconds: some proxies hang up on a client that is still sending as soon as they have the whole answer.
 - When the client leaves before its body is complete, the action does not run and your `useError()` handlers are not called. The log has one line with `MC_REQ_ABORTED` or `MC_REQ_UPLOAD_ABORTED`.
 - Multipart options are those of [formidable](https://github.com/node-formidable/formidable) 3.
 - With `disableFormidableMultipartFormData: true` the framework leaves uploads alone, and your action reads `obj.request` itself.
