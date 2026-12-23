@@ -3,6 +3,7 @@
  *
  *  - a refused body has the CORS headers, so that a page on another address can read the answer
  *  - a Content-Type that cannot be read is answered with 400; a body without one is left alone
+ *  - 2.17.0: a parameter that cannot be read is passed over (content-type 3)
  *  - when the client leaves before its body is complete, the action does not run
  *  - master.cors adds to a Vary header that is there already
  *  - 2.16.0: a body of another type is left to the action, and the query is there as always
@@ -81,7 +82,7 @@ test('without master.cors a refused body is answered as before', async () => {
 });
 
 test('a Content-Type that cannot be read is answered with 400', async () => {
-    for (const type of ['json', 'application/json; charset', '/']) {
+    for (const type of ['json', '/', ';charset=utf-8']) {
         const answer = await post('{"a":1}', { 'content-type': type });
         assert.equal(answer.status, 400, type);
         const problem = JSON.parse(answer.text);
@@ -91,6 +92,14 @@ test('a Content-Type that cannot be read is answered with 400', async () => {
     }
     assert.deepEqual(ran, []);
     assert.deepEqual(logged.filter((entry) => entry.level === 'ERROR'), []);
+});
+
+test('a Content-Type with a parameter that cannot be read still says what the body is', async () => {
+    ran.length = 0;
+    const answer = await post('{"a":1}', { 'content-type': 'application/json; charset' });
+    assert.equal(answer.status, 200);
+    assert.equal(ran.length, 1);
+    ran.length = 0;
 });
 
 test('a body without a Content-Type is left alone, however its length is given', async () => {

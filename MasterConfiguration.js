@@ -222,7 +222,7 @@ export class ConfigurationRoot {
             if (hadValues) throw new Error(`Configuration file ${file} is empty`);
             return {};
         }
-        try { return JSON.parse(text); } catch (err) { throw new Error(`Configuration file ${file} is not valid JSON: ${err.message}`); }
+        try { return JSON.parse(text); } catch (err) { throw new Error(`Configuration file ${file} is not valid JSON: ${err.message}`, { cause: err }); }
     }
 
     static fromEnvironment(env, prefix) {

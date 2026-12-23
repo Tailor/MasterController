@@ -25,6 +25,7 @@ MasterController is an MVC server framework for Node.js. It has a middleware pip
 
 | Version | What changed |
 |---|---|
+| **2.17.0** | **The newest packages.** `glob` and `winston` are gone, `prom-client` is `@prometheus-io/client` now. |
 | **2.16.1** | **Repair.** An answer that comes before the end of the body reaches the client through the rewrites of Next.js too. |
 | **2.16.0** | **Repairs.** An answer that comes before the end of the body, such as a `413`, reaches the client also when the connection ends with it. The log of the framework has the id of the request and the `errorId` of the answer. A configuration file that is missing for a moment keeps its values. **Read [what an app may have to change](CHANGELOG.md#2160--answers-arrive).** |
 | **2.15.0** | **Repairs.** A CSRF token survives the timed change of the session id, a refused body can be read by a page on another address, an action does not run when its client left half way, and a configuration file that breaks while the app runs keeps its last good values. A file without middleware in a folder of `discoverMiddleware()` stops the start. **Read [what an app may have to change](CHANGELOG.md#2150--small-things-as-described).** |
@@ -98,7 +99,7 @@ npm install mastercontroller
 npm install ioredis
 
 # Prometheus metrics
-npm install prom-client
+npm install @prometheus-io/client
 ```
 
 **Requirements:**
@@ -1917,11 +1918,11 @@ There is an older module with the single address `/_health`: `healthCheck.middle
 ### Prometheus Metrics
 
 ```bash
-npm install prom-client
+npm install @prometheus-io/client
 ```
 
 ```javascript
-import client from 'prom-client';
+import client from '@prometheus-io/client';
 
 client.collectDefaultMetrics();                  // memory, CPU, event loop, garbage collection
 const duration = new client.Histogram({

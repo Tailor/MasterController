@@ -93,7 +93,7 @@ class HealthCheck {
 
       // v2.1.1: authorize gate
       if (self.options.authorize) {
-        let allowed = false;
+        let allowed;
         try { allowed = !!self.options.authorize(ctx); } catch (_) { allowed = false; }
         if (!allowed) {
           ctx.response.statusCode = 403;

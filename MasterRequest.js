@@ -5,7 +5,7 @@ import querystring from 'node:querystring';
 import { StringDecoder } from 'node:string_decoder';
 import qs from 'qs';
 import { IncomingForm } from 'formidable';
-import contentTypeManager from 'content-type';
+import { parse as parseContentType, isTypeValid } from 'content-type';
 import path from 'node:path';
 import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
@@ -351,7 +351,9 @@ class MasterRequest{
             if(request.headers['content-type']){
                     let contentType;
                     try {
-                        contentType = contentTypeManager.parse(request);
+                        contentType = parseContentType(request.headers['content-type']);
+                        // Since content-type 2 parse() refuses nothing: the type is checked here
+                        if (!isTypeValid(contentType.type)) throw new TypeError('invalid media type');
                     } catch (error) {
                         logger.warn({
                             code: 'MC_REQ_CONTENT_TYPE_INVALID',

@@ -1,5 +1,24 @@
 # MasterController Changelog
 
+## 2.17.0 — the newest packages
+
+**Upgrade.** `npm install mastercontroller@^2.17.0`. Most apps have nothing to change.
+
+### What an app may have to change
+
+- **`glob` and `winston` are gone.** The framework did not use them. An app that imports one of them without having
+  it in its own `package.json` has to add it.
+- **`prom-client` is called `@prometheus-io/client` now**, and the old name is deprecated. `PrometheusExporter` takes the
+  new one, or the old one when only that is installed. It is an optional dependency, as `prom-client` was.
+- **A `Content-Type` with a parameter that cannot be read**, such as `application/json; charset`, is no longer answered
+  with `400`: the body is read as the type says. A type that cannot be read still gets the `400`.
+
+### Also
+
+- `cookie` 2 and `content-type` 3, which are ES modules only, and `qs` 6.17. Cookies are written as before.
+- `ioredis` 6 is allowed next to 5. It speaks RESP3 with the server: for a Redis before 6 give it `protocol: 2`.
+- An error that is made from another one keeps it in `error.cause`.
+
 ## 2.16.1 — answers arrive through a proxy too
 
 **Upgrade.** `npm install mastercontroller@^2.16.1`. One repair. Nothing to change in an app.

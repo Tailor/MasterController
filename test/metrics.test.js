@@ -1,9 +1,9 @@
 /**
  * 2.15.0: metrics of the app's own, added with registerMetric() of the PrometheusExporter.
  *
- *  - they are in the answer with prom-client as well
+ *  - they are in the answer with @prometheus-io/client as well
  *  - labels are written as Prometheus reads them, each set of labels once
- *  - 2.16.0: `prefix` is in the names of the exporter's own metrics without prom-client too
+ *  - 2.16.0: `prefix` is in the names of the exporter's own metrics without @prometheus-io/client too
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,9 +11,9 @@ import { boot } from './helpers.js';
 import { PrometheusExporter } from '../monitoring/PrometheusExporter.js';
 
 for (const promClient of [false, true]) {
-    test(`registerMetric() ${promClient ? 'with' : 'without'} prom-client`, async () => {
+    test(`registerMetric() ${promClient ? 'with' : 'without'} @prometheus-io/client`, async () => {
         const metrics = new PrometheusExporter({ prefix: 'shop_', authorize: () => true });
-        if (promClient) assert.equal(await metrics.init(), true, 'prom-client is an optional dependency of this repository');
+        if (promClient) assert.equal(await metrics.init(), true, '@prometheus-io/client is an optional dependency of this repository');
 
         metrics.registerMetric('queue_length', 'gauge', 'Jobs that wait', 3);
         metrics.registerMetric('orders_total', 'counter', 'Orders', 0);
@@ -48,7 +48,7 @@ for (const promClient of [false, true]) {
     });
 }
 
-test('the metrics of the exporter have its prefix, without prom-client too', async () => {
+test('the metrics of the exporter have its prefix, without @prometheus-io/client too', async () => {
     const namesWith = async (options) => {
         const metrics = new PrometheusExporter({ authorize: () => true, ...options });
         const { client } = await boot((m) => { m.pipeline.use(metrics.middleware()); m.map.get('/page', () => ({ ok: true })); });

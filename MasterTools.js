@@ -234,7 +234,7 @@ class MasterTools{
                 message: 'Encryption failed',
                 error: error.message
             });
-            throw new Error(`Encryption failed: ${error.message}`);
+            throw new Error(`Encryption failed: ${error.message}`, { cause: error });
         }
     }
 
@@ -295,7 +295,7 @@ class MasterTools{
                 message: 'Decryption failed',
                 error: error.message
             });
-            throw new Error(`Decryption failed: ${error.message}`);
+            throw new Error(`Decryption failed: ${error.message}`, { cause: error });
         }
     }
     
@@ -338,7 +338,7 @@ class MasterTools{
                 hash,
                 error: error.message
             });
-            throw new Error(`Key generation failed: ${error.message}`);
+            throw new Error(`Key generation failed: ${error.message}`, { cause: error });
         }
     }
 
@@ -493,7 +493,7 @@ class MasterTools{
 
             return base64;
         } catch (error) {
-            throw new Error(`Failed to convert file to base64: ${error.message}`);
+            throw new Error(`Failed to convert file to base64: ${error.message}`, { cause: error });
         }
     }
 
@@ -568,7 +568,7 @@ class MasterTools{
                 mimetype: mimetype || this._getMimeTypeFromPath(outputPath)
             };
         } catch (error) {
-            throw new Error(`Failed to convert base64 to file: ${error.message}`);
+            throw new Error(`Failed to convert base64 to file: ${error.message}`, { cause: error });
         }
     }
 
@@ -613,7 +613,7 @@ class MasterTools{
         try {
             return fs.readFileSync(filepath);
         } catch (error) {
-            throw new Error(`Failed to read file to buffer: ${error.message}`);
+            throw new Error(`Failed to read file to buffer: ${error.message}`, { cause: error });
         }
     }
 
@@ -656,7 +656,7 @@ class MasterTools{
             const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
             return buffer.toString('base64');
         } catch (error) {
-            throw new Error(`Failed to convert bytes to base64: ${error.message}`);
+            throw new Error(`Failed to convert bytes to base64: ${error.message}`, { cause: error });
         }
     }
 
@@ -691,7 +691,7 @@ class MasterTools{
         try {
             return Buffer.from(base64Data, 'base64');
         } catch (error) {
-            throw new Error(`Failed to convert base64 to bytes: ${error.message}`);
+            throw new Error(`Failed to convert base64 to bytes: ${error.message}`, { cause: error });
         }
     }
 
@@ -997,7 +997,7 @@ class MasterTools{
             return key !== '__proto__' && key !== 'constructor' && key !== 'prototype';
         };
 
-        let key = null;
+        let key;
         const lastKeyIndex = keyPath.length - 1;
 
         for (let i = 0; i < lastKeyIndex; ++i) {
