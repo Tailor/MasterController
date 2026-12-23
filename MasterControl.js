@@ -649,13 +649,13 @@ class MasterControl {
             enumerable: false, configurable: true,
             value: async function(){
                 for (const inst of built) {
+                    built.delete(inst);   // taken out first: no second dispose() closes it again
                     try {
                         if (inst && typeof inst.close === 'function') await inst.close();
                         else if (inst && typeof inst.dispose === 'function') await inst.dispose();
                         else if (inst && typeof inst.reset === 'function') inst.reset();
                     } catch (_) { /* best-effort teardown */ }
                 }
-                built.clear();
             },
         });
         return scope;
@@ -1645,16 +1645,32 @@ class MasterControl {
         // scope (createScope()): scoped services (e.g. the DbContext registered with
         // addScoped) are built lazily on first use inside that request, shared for
         // the rest of it, never visible to other requests, and disposed
-        // (close/dispose/reset) when the response closes. The router exposes the
-        // scope's services on the controller (`this.db`) and on the request context.
+        // (close/dispose/reset) when the response has closed AND the work of the
+        // request has ended. Neither is enough alone: a browser that leaves closes
+        // the response while the action is still saving, and a stream goes on long
+        // after the action returned. The router exposes the scope's services on the
+        // controller (`this.db`) and on the request context.
         $that.pipeline.use(async (ctx, next) => {
             const scope = $that.createScope();
             ctx.scope = scope;
             if (ctx.request) ctx.request.__scope = scope;
-            if (ctx.response && typeof ctx.response.once === 'function') {
-                ctx.response.once('close', () => { scope.dispose().catch(() => {}); });
-            }
-            if (typeof next === 'function') await next();
+
+            // The response may have closed already, while the body was being read.
+            let closed = !ctx.response || typeof ctx.response.once !== 'function' || ctx.response.closed === true;
+            let running = 0;
+            const disposeWhenOver = () => { if (closed && running === 0) scope.dispose().catch(() => {}); };
+            if (!closed) ctx.response.once('close', () => { closed = true; disposeWhenOver(); });
+
+            // next() returns before the action has ended (router.load() does not wait
+            // for it), so the router holds the scope for every step it starts.
+            const hold = async (work) => {
+                running++;
+                try { return await work; }
+                finally { running--; disposeWhenOver(); }
+            };
+            Object.defineProperty(scope, '__hold', { value: hold });
+
+            if (typeof next === 'function') await hold(next());
         });
 
         // 4. HSTS Header (per-request TLS check, honors trusted proxies)
@@ -1889,7 +1905,7 @@ class MasterControl {
         $that.pipeline.run(async (ctx) => {
             ctx.request.__pipelineState = ctx.state;
             if (configLoadFn) {
-                configLoadFn(ctx);
+                await configLoadFn(ctx);
             } else if ($that.router && typeof $that.router.load === 'function') {
                 $that.router.load(ctx);
             }

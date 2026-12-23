@@ -272,6 +272,16 @@ function validateRouteParamConstraints(path) {
  }
 
  /**
+ * Keep the request's scoped services open until `work` has ended, even when the browser
+ * has left (see "Request scope" in MasterControl). load() returns before the action has
+ * ended, so every step that runs on after it goes through here.
+ */
+const holdScope = function(requestObject, work){
+    const scope = requestObject.scope || (requestObject.request && requestObject.request.__scope);
+    if (scope && typeof scope.__hold === 'function') scope.__hold(work);
+};
+
+ /**
  * Dispatch a matched route: run its constraint (if any) and emit
  * ROUTE_CONSTRAINT_GOOD so the controller executes. Shared by the plain and
  * the authorized (async) paths of processRoutes().
@@ -295,7 +305,7 @@ const __dispatchMatchedRoute = function(requestObject, emitter, route, root, isC
             emitter.emit(EVENT_NAMES.ROUTE_CONSTRAINT_GOOD, requestObject);
         };
         try {
-            route.constraint.call(newObj, requestObject);
+            holdScope(requestObject, route.constraint.call(newObj, requestObject));
         } catch(constraintError) {
             handleRoutingError(requestObject.pathName, [], { type: 'CONSTRAINT_ERROR', route: routeDef, error: constraintError });
             logger.error({
@@ -421,7 +431,7 @@ const __dispatchMatchedRoute = function(requestObject, emitter, route, root, isC
                             const masterForAuth = requestObject.master;
                             if (route.authorize !== undefined && route.authorize !== null && route.authorize !== false && masterForAuth && masterForAuth.auth) {
                                 const routeDefForAuth = currentRouteBeingProcessed;
-                                masterForAuth.auth.enforce(requestObject, route.authorize).then((allowed) => {
+                                holdScope(requestObject, masterForAuth.auth.enforce(requestObject, route.authorize).then((allowed) => {
                                     if (!allowed) return;
                                     try {
                                         __dispatchMatchedRoute(requestObject, emitter, route, root, isComponent, routeDefForAuth);
@@ -433,7 +443,7 @@ const __dispatchMatchedRoute = function(requestObject, emitter, route, root, isC
                                     logger.error({ code: 'MC_ERR_ROUTE_AUTHORIZE', message: `Route authorization failed for ${routeDefForAuth.path}`, error: authError && authError.message, stack: authError && authError.stack });
                                     const routeError = handleRoutingError(requestObject.pathName, [], { type: 'CONSTRAINT_ERROR', route: routeDefForAuth, error: authError });
                                     sendErrorResponse(requestObject.response, routeError, requestObject.pathName, requestObject.request);
-                                });
+                                }));
                                 return true;
                             }
 
@@ -1117,7 +1127,7 @@ class MasterRouter {
              _callEmit.once(EVENT_NAMES.CONTROLLER, function(){
                 try {
                     control.next = function(){
-                        control.__callAfterAction(control, requestObject);
+                        holdScope(requestObject, control.__callAfterAction(control, requestObject));
                     }
 
                     // Check if action exists
@@ -1133,7 +1143,7 @@ class MasterRouter {
                     );
 
                     // Execute action
-                    Promise.resolve(wrappedAction.call(control, requestObject))
+                    holdScope(requestObject, wrappedAction.call(control, requestObject)
                         .then((returnValue) => {
                             // Auto-send return value as JSON if controller returned data
                             // and no response was sent yet (e.g., overridden returnJson pattern)
@@ -1167,7 +1177,7 @@ class MasterRouter {
                             performanceTracker.end(requestId);
                             // MEMORY LEAK FIX: Clean up event listeners
                             _callEmit.removeAllListeners();
-                        });
+                        }));
 
                 } catch (error) {
                     // Action execution error
@@ -1211,7 +1221,7 @@ class MasterRouter {
                      const runFiltersAndAction = () => {
                      // check if before function is avaliable and wait for it to return
                      if(control.__hasBeforeAction(control, requestObject)){
-                         control.__callBeforeAction(control, requestObject, _callEmit)
+                         holdScope(requestObject, control.__callBeforeAction(control, requestObject, _callEmit)
                              .catch((error) => {
                                  if (!requestObject.response.headersSent && !requestObject.response._headerSent) {
                                      const mcError = handleControllerError(
@@ -1225,7 +1235,7 @@ class MasterRouter {
                                  }
                                  performanceTracker.end(requestId);
                                  _callEmit.removeAllListeners();
-                             });
+                             }));
                      }else{
                         _callEmit.emit("controller");
                      }
@@ -1237,11 +1247,11 @@ class MasterRouter {
                      const oc = this._master.outputCache;
                      const ocPolicy = oc ? oc.resolvePolicy(currentRoute.routeDef && currentRoute.routeDef.outputCache, Control, requestObject.toAction) : null;
                      if (!ocPolicy) { runFiltersAndAction(); return; }
-                     oc.tryServe(requestObject, ocPolicy).then((served) => {
+                     holdScope(requestObject, oc.tryServe(requestObject, ocPolicy).then((served) => {
                          if (served) { performanceTracker.end(requestId); _callEmit.removeAllListeners(); return; }
                          try { oc.capture(requestObject, ocPolicy); } catch (_) { /* caching must never break the request */ }
                          runFiltersAndAction();
-                     }).catch(() => { runFiltersAndAction(); });
+                     }).catch(() => { runFiltersAndAction(); }));
                  };
 
                  // v2.4.0: model binding + validation (ASP.NET [ApiController]):
@@ -1250,7 +1260,7 @@ class MasterRouter {
                  // unless static autoValidate = false.
                  const bindSpec = resolveControllerSchemas(Control, requestObject.toAction);
                  if (!bindSpec) { afterBind(); return; }
-                 bindRequest(requestObject, bindSpec).then((bound) => {
+                 holdScope(requestObject, bindRequest(requestObject, bindSpec).then((bound) => {
                      control.model = bound.value;
                      control.modelState = bound.modelState;
                      requestObject.model = bound.value;
@@ -1268,7 +1278,7 @@ class MasterRouter {
                      }
                      performanceTracker.end(requestId);
                      _callEmit.removeAllListeners();
-                 });
+                 }));
              };
 
              // v2.3.0: controller-level authorization (ASP.NET [Authorize] on the
@@ -1279,7 +1289,7 @@ class MasterRouter {
              if (authSpec === undefined || !this._master.auth) {
                  proceed();
              } else {
-                 this._master.auth.enforce(requestObject, authSpec).then((allowed) => {
+                 holdScope(requestObject, this._master.auth.enforce(requestObject, authSpec).then((allowed) => {
                      if (allowed) { proceed(); return; }
                      performanceTracker.end(requestId);
                      _callEmit.removeAllListeners();
@@ -1290,7 +1300,7 @@ class MasterRouter {
                      }
                      performanceTracker.end(requestId);
                      _callEmit.removeAllListeners();
-                 });
+                 }));
              }
 
          } catch (error) {

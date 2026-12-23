@@ -1,5 +1,24 @@
 # MasterController Changelog
 
+## 2.13.2 — a request keeps its database until its work is done
+
+- **A browser that leaves no longer closes the database under a running action.** The scoped
+  services of a request (`addScoped`, such as a MasterRecord context) were disposed as soon as
+  the response closed. Closing a tab closes the response at once, while the action is still
+  running: its next query failed with "Cannot read properties of null" or "Database engine not
+  initialized", and a save made of several steps could stop halfway. The same happened to an
+  action that answered first and then went on working. The scope is now disposed when the
+  response has closed **and** the constraint, authorization, binding, filters, action and error
+  handler of the request have ended.
+- **A response that closed before the scope existed**, such as a browser leaving while its
+  upload was still being written, no longer leaves the scope open for good.
+- **`config/load.js` may be async.** Its promise is awaited, so an error in it answers 500.
+
+The framework can only wait for a promise. Work that an action starts and does not await, and a
+filter or constraint that calls `this.next()` from a plain callback after returning, may still
+find the services closed: await it, or run it in `master.useScope()`. An action whose promise
+never settles keeps its services open, so end it when the response closes.
+
 ## 2.13.1 — a character split over two chunks arrives whole
 
 - **JSON and plain text bodies keep every character.** The network can cut a body inside a
