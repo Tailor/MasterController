@@ -1,5 +1,35 @@
 # MasterController HTTPS/TLS Security Audit
 
+## Status on 23 December 2026
+
+Every finding of this report, checked against the code of version 2.13.2. The report itself, below, is unchanged: its rating, code samples and
+comparison table describe version 1.3.1 of January 2026.
+
+**All seven findings are fixed.** One new fault was found while checking: the HTTPS server offers HTTP/2, which it cannot speak (last row).
+
+| Finding | Status | In the code today (`MasterControl.js`, unless another file is named) |
+|---|---|---|
+| Issue #1: `enableHSTS()` missing | Fixed | `enableHSTS({ maxAge, includeSubDomains, preload })` |
+| Issue #2: HSTS max-age ignored | Fixed | The header is written from `_hstsMaxAge` in `_registerCoreMiddleware()`, and only for requests that came over TLS (`isRequestSecure()`). |
+| Issue #3: weak minimum TLS version | Fixed | `setupServer('https')`: `TLSv1.3` unless you set `minVersion`. |
+| Issue #4: no cipher suites | Fixed | `setupServer('https')`: Mozilla's "Intermediate" list unless you set `ciphers`. |
+| Issue #5: open redirect of the HTTP to HTTPS redirect | Fixed | `startHttpToHttpsRedirect()` throws without a list of allowed hosts, answers `400` to another host and redirects with `308`. Do not use the other redirect to HTTPS, `this.requireHTTPS()` in a controller: see [the audit of the action system](SECURITY-AUDIT-ACTION-SYSTEM.md#status-on-23-december-2026). |
+| Issue #6: path traversal in static files | Fixed | `_registerCoreMiddleware()`: files come from `public/` only; `..`, NUL bytes, dotfiles, symbolic links and a list of endings (`master.staticDenyExtensions`) are refused. |
+| Issue #7: stack traces in error answers | Fixed | The error handler in `start()` answers with an `errorId` only. Pages with details (`error/MasterBackendErrorHandler.js`) need the environment variable `master=development` and are never sent with `NODE_ENV=production`. |
+
+| Recommendation | Status |
+|---|---|
+| 7. Content Security Policy | Done, off until you add it: `security/CSPConfig.js` and `security/SecurityEnforcement.js`. |
+| 8. Rate limit for the redirect server | Not done. |
+| 9. One way to tell the environment | Partly. `master.environmentType` decides in the server; the error pages, `security/CSPConfig.js`, `security/SecurityMiddleware.js` and the monitoring modules look at `NODE_ENV`. Set both to the same value. |
+| 10. OCSP stapling | Not done. |
+| 11. HTTP/2 | Not done, and the default is wrong: `setupServer('https')` announces `h2` by ALPN although the server speaks HTTP/1.1. Browsers choose `h2` and the connection fails. **Open.** Set `alpnProtocols: ["http/1.1"]`, see [environment-tls-reference.md](environment-tls-reference.md#set-alpnprotocols). |
+| 12. Warning before a certificate expires | Not done. |
+| 13. TLS session resumption | Nothing is set; Node.js's defaults apply. |
+| 14. `Expect-CT` header | Not done, and no longer needed: browsers have dropped it. |
+
+---
+
 **Date:** January 2026
 **Version:** v1.3.1
 **Auditor:** Security Review

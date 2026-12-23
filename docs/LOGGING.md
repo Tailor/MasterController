@@ -11,16 +11,20 @@ ASP.NET Core's `ILogger<T>` model for application code: category loggers, minimu
 | `logger.LogError(ex, "…")` | `logger.error('import failed', err)` / `logger.error('import failed', { file }, err)` |
 | `BeginScope(state)` | `logger.beginScope({ orderId })` → disposer, or `await logger.scope({ orderId }, async () => …)` (async-safe) |
 | `HttpContext.TraceIdentifier`, `X-Request-Id` | every request runs in a scope `{ requestId, method, path }`; incoming `X-Request-Id` honored, otherwise a UUID; echoed on the response; access-log line per request (`Request` category, info) |
-| Console / JSON / custom providers | `consoleProvider({ json })` (default; JSON lines when `NODE_ENV=production` or `Logging:Console:Json=true`), `memoryProvider()`, `master.logging.addProvider(fn | { write, minimumLevel })` |
+| Console / JSON / custom providers | `consoleProvider({ json })` (default; JSON lines in production or with `Logging:Console:Json: true`), `memoryProvider()`, `master.logging.addProvider(fn \| { name, write, minimumLevel })` |
 | Enrichment | `master.logging.enrich({ service: 'api', version })` |
 | Sensitive data | property keys `password, secret, token, authorization, cookie, apiKey…` are redacted (`master.logging.redact`) |
 
-```js
-// config/appsettings.json
-{ "Logging": { "LogLevel": { "Default": "info", "Orders": "debug", "Request": "warn" }, "Console": { "Json": false } } }
+`config/appsettings.json`:
 
+```json
+{ "Logging": { "LogLevel": { "Default": "info", "Orders": "debug", "Request": "warn" }, "Console": { "Json": false } } }
+```
+
+```js
 // a service
 const log = master.createLogger('Orders.Service');
+const audit = log.child('Audit');                                      // category 'Orders.Service.Audit'
 log.info('order {id} placed for {amount}', { id: order.id, amount: order.total });
 await log.scope({ orderId: order.id }, async () => { /* every log here carries orderId */ });
 
@@ -29,10 +33,35 @@ export default class OrdersController {
   async create() { this.logger.info('creating'); /* scope: { requestId, method, path } automatically */ }
 }
 
-// sinks
-master.logging.addProvider((entry) => shipToDatadog(entry));            // { timestamp, level, category, message, properties?, error?, scope? }
+// sinks (after setupServer(); `sendToLogServer` and `pageSomeone` are yours)
+const remove = master.logging.addProvider((entry) => sendToLogServer(entry));
 master.logging.addProvider({ name: 'alerts', minimumLevel: 'critical', write: pageSomeone });
-master.requestLogging = 'scopeOnly';   // keep correlation, drop the per-request access line; false disables both
+master.logging.setMinimumLevel('debug', 'Orders');   // from code, for one category prefix
+master.requestLogging = 'scopeOnly';   // before start(): keep correlation, drop the per-request access line; false disables both
 ```
 
 Entries are plain objects: `{ timestamp, level, category, message, properties?, error? { name, message, stack, code }, scope? }` plus enrichment. A throwing provider never breaks a request.
+
+To send entries only to your own sinks, remove the console provider: `master.logging.clearProviders()` before you add yours, or the
+environment variable `MC_DISABLE_DEFAULT_LOG_PROVIDER=1`.
+
+## Which log lines carry a request id
+
+The request scope begins after your own middleware. A line written in `master.pipeline.use(...)`, and a request that is answered
+before routing (a static file, a health check, `/openapi.json`, an answer of your middleware) have no `requestId` and no access line.
+An incoming `X-Request-Id` is used when it has 1 to 128 letters, digits, `.`, `_` or `-`. Anything else is replaced by a new id.
+
+## What is not redacted
+
+Redaction replaces the values of `properties` by their key, also in nested objects. It does not change:
+
+- the finished message: `log.info('token {token}', { token })` writes the token into the text;
+- objects inside a list: `{ users: [{ password: '…' }] }`;
+- an error's message and stack.
+
+Leave secrets out of messages. Add keys of your own, in lower case, with `master.logging.redact.add('iban')`.
+
+## The framework's own lines
+
+Lines such as `[WARN] MC_SECURITY_RATE_LIMIT_TRIGGERED` come from the error logger of the framework. They do not pass through
+`master.logging`, and `Logging:LogLevel` does not filter them. See [error/README.md](../error/README.md).

@@ -1,6 +1,6 @@
 # Configuration & Options (v2.5.0)
 
-ASP.NET Core's `IConfiguration` / `IOptions<T>` / `IHostEnvironment` for MasterController. Built automatically in `master.setupServer()` from `master.root` + `master.environmentType`, rebuilt at `master.start()` if either changed.
+ASP.NET Core's `IConfiguration` / `IOptions<T>` / `IHostEnvironment` for MasterController. Built automatically in `master.setupServer()` from `master.root` + `master.environmentType`, rebuilt at `master.start()` if either changed. So set `root`, `environmentType` and the `configuration…` settings below **before** `setupServer()`. Without `environmentType` the name is `NODE_ENV`, or `development`.
 
 ## Sources and precedence (later wins)
 
@@ -8,16 +8,21 @@ ASP.NET Core's `IConfiguration` / `IOptions<T>` / `IHostEnvironment` for MasterC
 |---|---|---|
 | 1 | `appsettings.json` | `config/appsettings.json` |
 | 2 | `appsettings.{Environment}.json` | `config/appsettings.{env}.json` |
-| 3 | — | `config/environments/env.{env}.json` (existing MasterRecord/context config, unchanged) |
-| 4 | user secrets (`dotnet user-secrets`, outside the repo) | `~/.master/usersecrets/<id>/secrets.json` — `master.userSecretsId = 'my-app'` or `MASTER_USER_SECRETS_ID`; base dir overridable with `MASTER_USER_SECRETS_PATH` |
-| 5 | environment variables `Section__Key` | same (`__` → `:`); `master.configurationEnvPrefix = 'MYAPP_'` to read only prefixed vars |
+| 3 | — | `config/environments/env.{env}.json` (the server, TLS and MasterRecord settings, also in `master.env`) |
+| 4 | user secrets (`dotnet user-secrets`, outside the repo) | `~/.master/usersecrets/<id>/secrets.json` — `master.userSecretsId = 'my-app'` or `MASTER_USER_SECRETS_ID`; base dir overridable with `MASTER_USER_SECRETS_PATH`. Nested objects: `{ "Smtp": { "password": "…" } }`; a name with a colon (`"Smtp:password"`) is not found |
+| 5 | environment variables `Section__Key` | same (`__` → `:`). Only names that contain `__` are read: `PORT` or `DATABASE_URL` is not in the configuration, read it from `process.env`. `master.configurationEnvPrefix = 'MYAPP_'` reads only names with that prefix |
 | 6 | command line `--Section:Key=value` | same (`--a:b=1`, `--a:b 1`, `--flag`) |
 | 7 | in-memory | `master.configuration.set('Section:Key', value)` |
 
 Keys are **case-insensitive** and `:`-separated. Values from env/argv are coerced (`"true"` → `true`, `"42"` → `42`).
 
+A file of rows 1 to 4 that is missing is skipped. So is one that is **not valid JSON**, without a message: when a value is
+missing, look at `master.configuration.sources` and check the file. Comments are not allowed in these files.
+
 ```js
-master.root = __dirname; master.environmentType = process.env.NODE_ENV || 'development';
+import master from 'mastercontroller';
+
+master.root = import.meta.dirname; master.environmentType = process.env.NODE_ENV || 'development';
 master.userSecretsId = 'my-app';                    // optional
 const server = master.setupServer('http');
 
@@ -26,9 +31,13 @@ master.configuration.get('Smtp:port', 25);          // with default
 master.configuration.getSection('Smtp');            // { host, port, ... }
 master.configuration.getConnectionString('Default');// ConnectionStrings:Default
 master.configuration.bind('Smtp', { tls: true });   // defaults + section
+master.configuration.has('Smtp:host');              // true / false
 master.configuration.sources;                       // [{ name, kind, path }]
-master.configuration.onChange((cfg, key) => …);     // reloads (fs.watch with master.configurationReloadOnChange = true) and set()
+master.configuration.onChange((cfg, key) => { });   // called by set() with the key, and after a reload
+master.configuration.reload();                      // read the files again
 ```
+
+With `master.configurationReloadOnChange = true` (before `setupServer()`) a changed JSON file is read again by itself.
 
 Replace the default layering: `master.buildConfiguration({ sources: (cfg) => cfg.addJsonFile('settings.json', { optional: false }).addEnvironmentVariables('MYAPP_').addCommandLine() })`. Other builders: `addUserSecrets(id)`, `addInMemory(obj)`.
 
@@ -47,8 +56,11 @@ await master.start(server);      // ValidateOnStart: every configured options ty
 
 master.options.get('Smtp');      // frozen, validated value (sync after start)
 await master.options.getAsync('Smtp');
-master.options.onChange('Smtp', (value) => …);      // IOptionsMonitor.OnChange (after configuration reload / set)
+master.options.onChange('Smtp', (value) => { });    // IOptionsMonitor.OnChange (after configuration reload / set)
 ```
+
+Before `start()`, and right after a change of the configuration, use `getAsync()`: `get()` throws until the value was validated.
+If a changed value is invalid, `get('Smtp')` keeps throwing and `this.options.Smtp` is missing until the configuration is valid again.
 
 Controllers receive `this.options` (all validated values), `this.configuration` and `this.environment` on every request:
 
@@ -64,4 +76,4 @@ export default class MailController {
 
 ## Secrets workflow
 
-Keep secrets out of the repo: `~/.master/usersecrets/<id>/secrets.json` in development (the Master CLI's `master secrets set Smtp:password …` writes it), real environment variables in production (`Smtp__password=…`). Both land on the same keys, so code only ever reads `master.configuration.get('Smtp:password')` / `this.options.Smtp.password`.
+Keep secrets out of the repo: `~/.master/usersecrets/<id>/secrets.json` in development, real environment variables in production (`Smtp__password=…`). Both land on the same keys, so code only ever reads `master.configuration.get('Smtp:password')` / `this.options.Smtp.password`.

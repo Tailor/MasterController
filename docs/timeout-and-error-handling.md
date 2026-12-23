@@ -1,716 +1,193 @@
-# Professional Timeout and Error Handling
+# Timeouts and error handling
 
-> **MasterController v2.0+ is ESM-only.** Examples in this document use `import` syntax. Your `package.json` must have `"type": "module"`.
+- [Which limit does what](#which-limit-does-what)
+- [Request timeouts](#request-timeouts)
+- [Refusing requests when there are too many](#refusing-requests-when-there-are-too-many)
+- [Error answers](#error-answers)
+- [Practices](#practices)
+- [Troubleshooting](#troubleshooting)
 
-MasterController includes production-ready timeout tracking and error page rendering inspired by Rails and Django.
+The examples belong into `server.js`, between `master.setupServer()` and `await master.start(server)`.
 
----
+## Which limit does what
 
-## Table of Contents
+| Limit | Default | Set with | When it ends |
+|---|---|---|---|
+| Time to send the headers | 15 s | `master.serverHeadersTimeout` | Node.js closes the connection (`408`). |
+| Time to send the whole request | 60 s | `master.serverRequestTimeout` | Node.js closes the connection (`408`). Raise it for large uploads over slow lines. |
+| Idle time between two requests of one connection | 5 s | `master.serverKeepAliveTimeout` | The connection is closed. Behind a load balancer it must be longer than the balancer's own idle time. |
+| Socket without any traffic | none | `requestTimeout` in `master.serverSettings({ httpPort, hostname, requestTimeout })` | The connection is closed without an answer. |
+| Time for middleware and action | none until you add it | [`master.timeout`](#request-timeouts) | The client gets `504`. |
+| Time for one `beforeAction` filter | 5 s | — | The client gets `500`. |
 
-- [Timeout System](#timeout-system)
-- [Error Template System](#error-template-system)
-- [Migration Guide](#migration-guide)
-- [Best Practices](#best-practices)
-
----
-
-## Timeout System
-
-### Overview
-
-The timeout system provides per-request timeout tracking with configurable options:
-
-- **Global timeout** for all requests
-- **Route-specific timeouts** for different endpoints
-- **Graceful cleanup** on timeout
-- **Detailed logging** of timeouts
-- **Custom timeout handlers**
-
-### Configuration
-
-**config/initializers/config.js:**
+All values are in milliseconds. Set the three `master.server…` values before `setupServer()`:
 
 ```javascript
-// Initialize timeout system
+import master from 'mastercontroller';
+
+master.root = import.meta.dirname;
+master.environmentType = process.env.NODE_ENV || 'development';
+master.serverRequestTimeout = 5 * 60_000;       // uploads may take five minutes
+const server = master.setupServer('http');
+```
+
+## Request timeouts
+
+`master.timeout` answers when your own code takes too long. It does nothing until its middleware is in the pipeline:
+
+```javascript
 master.timeout.init({
-    globalTimeout: 120000,  // 120 seconds (2 minutes) default
-    enabled: true,
-    onTimeout: (ctx, timeoutInfo) => {
-        // Custom timeout handler (optional)
-        console.log(`Request timeout: ${timeoutInfo.path}`);
+    globalTimeout: 120_000,                     // the default: two minutes; 1,000 to 3,600,000 is allowed
+    onTimeout: (ctx, info) => {                 // optional
+        console.log(`${info.method} ${info.path} was stopped after ${info.duration} ms`);
     }
 });
-
-// Register timeout middleware
 master.pipeline.use(master.timeout.middleware());
 ```
 
-### Route-Specific Timeouts
+Put it first, before your other middleware, so that their time counts too. The time starts after the body was read.
+
+### Other times for some paths
 
 ```javascript
-// Short timeout for API endpoints (30 seconds)
-master.timeout.setRouteTimeout('/api/*', 30000);
-
-// Long timeout for reports (5 minutes)
-master.timeout.setRouteTimeout('/admin/reports', 300000);
-
-// Critical operations (10 minutes)
-master.timeout.setRouteTimeout('/batch/process', 600000);
+master.timeout.setRouteTimeout('/api/*', 30_000);              // everything under /api
+master.timeout.setRouteTimeout('/api/*/export', 300_000);      // `*` in the middle is one part of the path
+master.timeout.setRouteTimeout(/^reports\/\d+$/, 600_000);     // a RegExp sees the path without its first slash
 ```
 
-### Timeout Response
+The **first** entry that matches wins, in the order in which you added them. In the example above `/api/v1/export` gets 30 seconds, because `/api/*` comes first:
+add the narrow ones before the wide ones. A path without `*` also matches everything below it: `'/admin'` includes `/admin/reports`.
 
-When a request times out, the client receives:
+### What the client gets
+
+`504`, with this body:
 
 ```json
 {
     "error": "Request Timeout",
     "message": "The server did not receive a complete request within the allowed time",
     "code": "MC_REQUEST_TIMEOUT",
-    "timeout": 120000
+    "timeout": 120000,
+    "path": "reports/7"
 }
 ```
 
-### Timeout Statistics
+**The action goes on.** JavaScript cannot stop a running function, so a query or a loop continues, and what it answers later is dropped. Give slow calls a limit of
+their own (`fetch(url, { signal: AbortSignal.timeout(10_000) })`), and move long work to the [background queue](HOSTED_SERVICES.md#the-background-queue).
+
+Server-sent events and long downloads count as running requests. Exclude them with a long time for their path.
+
+### Numbers
+
+`master.timeout.getStats()`:
 
 ```javascript
-// Get current timeout stats
-const stats = master.timeout.getStats();
-
-console.log(stats);
-// {
-//     enabled: true,
-//     globalTimeout: 120000,
-//     routeTimeouts: [
-//         { pattern: '/api/*', timeout: 30000 },
-//         { pattern: '/admin/reports', timeout: 300000 }
-//     ],
-//     activeRequests: 5,
-//     requests: [
-//         {
-//             requestId: 'req_1234567890_abc123',
-//             path: 'api/users',
-//             method: 'get',
-//             timeout: 30000,
-//             elapsed: 15000,
-//             remaining: 15000
-//         }
-//     ]
-// }
-```
-
-### Disable Timeouts (Debugging)
-
-```javascript
-// Temporarily disable timeouts for debugging
-master.timeout.disable();
-
-// Re-enable later
-master.timeout.enable();
-```
-
-### Environment-Specific Timeouts
-
-**config/environments/env.development.json:**
-
-```json
 {
-    "server": {
-        "requestTimeout": 300000
-    }
+    enabled: true,
+    globalTimeout: 120000,
+    routeTimeouts: [{ pattern: '/api/*', timeout: 30000 }],
+    activeRequests: 1,
+    maxActiveRequests: 10000,
+    requests: [{ requestId, path: 'api/users', method: 'get', timeout: 30000, elapsed: 15000, remaining: 15000 }],
+    metrics: { totalRequests: 4, totalTimeouts: 1, timeoutRate: '25.00%', peakConcurrent: 1, averageResponseTime: 331 },
+    config: { minTimeout: 1000, maxTimeout: 3600000, handlerTimeout: 5000, cleanupInterval: 60000 }
 }
 ```
 
-**config/environments/env.production.json:**
-
-```json
-{
-    "server": {
-        "requestTimeout": 120000
-    }
-}
-```
-
----
-
-## Error Template System
-
-### Overview
-
-Professional error page rendering with:
-
-- **Environment-specific rendering** (dev shows details, production hides)
-- **Dynamic error pages** with template data
-- **Multiple error codes** (400, 401, 403, 404, 405, 422, 429, 500, 502, 503, 504)
-- **Content negotiation** (HTML for browsers, JSON for APIs)
-- **Custom error handlers**
-- **Template-based pages** (Rails/Django style)
-
-### Configuration
-
-**config/initializers/config.js:**
+`maxActiveRequests` always shows 10,000, also after `setMaxActiveRequests()`. Show these numbers only to people who may see them:
 
 ```javascript
-// Initialize error renderer
-master.errorRenderer.init({
-    templateDir: 'public/errors',  // Error templates directory
-    environment: master.environmentType,
-    showStackTrace: master.environmentType === 'development'
-});
+master.map.get('/admin/timeouts', () => master.timeout.getStats(), { authorize: { roles: ['admin'] } });
 ```
 
-### Error Templates
+`master.timeout.disable()` and `enable()` switch it off and on, for example while you use a debugger.
 
-Templates are located in `public/errors/`:
+## Refusing requests when there are too many
 
-```
-public/errors/
-├── 400.html  # Bad Request
-├── 401.html  # Unauthorized
-├── 403.html  # Forbidden
-├── 404.html  # Not Found
-├── 405.html  # Method Not Allowed
-├── 422.html  # Unprocessable Entity
-├── 429.html  # Too Many Requests
-├── 500.html  # Internal Server Error
-├── 502.html  # Bad Gateway
-├── 503.html  # Service Unavailable
-└── 504.html  # Gateway Timeout
-```
+With the timeout middleware, a request that arrives while 10,000 others are running gets `503` with `Retry-After: 1`. `master.timeout.setMaxActiveRequests(500)`
+sets another number.
 
-### Template Variables
-
-Error templates have access to these variables:
-
-```html
-<!DOCTYPE html>
-<html>
-<head>
-    <title>{{title}} ({{statusCode}})</title>
-</head>
-<body>
-    <h1>{{statusCode}} - {{title}}</h1>
-    <p>{{message}}</p>
-    <code>{{code}}</code>
-
-    <!-- Development only -->
-    {{#if showStackTrace}}
-    <pre>{{stack}}</pre>
-    {{/if}}
-
-    <!-- Suggestions list -->
-    {{#each suggestions}}
-        <li>{{this}}</li>
-    {{/each}}
-</body>
-</html>
-```
-
-**Available Variables:**
-
-- `{{statusCode}}` - HTTP status code (404, 500, etc.)
-- `{{title}}` - Error title ("Page Not Found", "Internal Server Error")
-- `{{message}}` - Error message
-- `{{description}}` - Optional detailed description
-- `{{code}}` - Error code (e.g., "MC_HTTP_ERROR")
-- `{{stack}}` - Stack trace (development only)
-- `{{suggestions}}` - Array of suggestions
-- `{{path}}` - Request path
-- `{{environment}}` - Current environment
-- `{{showStackTrace}}` - Boolean indicating if stack traces should be shown
-
-### Using Error Renderer in Code
-
-**Middleware:**
+In 2.13.2 do not rely on it to take load off a database. Put a check of your own in front:
 
 ```javascript
+let running = 0;
 master.pipeline.use(async (ctx, next) => {
-    if (!isAuthenticated(ctx)) {
-        master.errorRenderer.send(ctx, 401, {
-            message: 'Please log in to access this resource',
-            suggestions: [
-                'Sign in with your credentials',
-                'Request a password reset if forgotten',
-                'Contact support for account issues'
-            ]
-        });
+    if (running >= 500) {
+        ctx.response.writeHead(503, { 'Retry-After': '1' });
+        ctx.response.end();
         return;
     }
-
+    running++;
+    ctx.response.once('close', () => { running--; });
     await next();
 });
 ```
 
-**Controllers:**
+## Error answers
+
+| What happened | Browser | API client |
+|---|---|---|
+| An action throws or rejects | HTML page, `500` | `application/problem+json`, `500` |
+| No route matches | HTML page, `404` | `application/problem+json`, `404` |
+| Your middleware throws | JSON with an `errorId`, `500` | the same |
+| `this.problem()`, `this.notFound()` and the other results | `application/problem+json` | the same |
+
+None of them contains the message of the error, except in development with the environment variable `master=development`. The message and the stack are in the log.
+
+`master.pipeline.useError()` handles errors of **middleware**. Errors of actions do not get there: the framework answers them where they happen.
 
 ```javascript
-class UsersController {
-    async show(obj) {
-        const userId = obj.params.userId;
-        const user = await this.db.query('SELECT * FROM users WHERE id = ?', [userId]);
-
-        if (!user) {
-            master.errorRenderer.send(obj, 404, {
-                message: `User #${userId} not found`,
-                suggestions: [
-                    'Check the user ID',
-                    'Browse all users',
-                    'Search for the user by name'
-                ]
-            });
-            return;
-        }
-
-        this.returnView({ user });
-    }
-}
-```
-
-### Custom Error Handlers
-
-Register custom error handlers for specific status codes:
-
-```javascript
-// Custom 404 handler
-master.errorRenderer.registerHandler(404, (ctx, errorData) => {
-    return `
-        <html>
-        <body>
-            <h1>Custom 404 Page</h1>
-            <p>${errorData.message}</p>
-            <a href="/">Go Home</a>
-        </body>
-        </html>
-    `;
-});
-
-// Custom 500 handler with logging
-master.errorRenderer.registerHandler(500, (ctx, errorData) => {
-    // Log to external service
-    logToSentry(errorData);
-
-    return `
-        <html>
-        <body>
-            <h1>Oops! Something went wrong</h1>
-            <p>Our team has been notified.</p>
-            <p>Reference: ${errorData.code}</p>
-        </body>
-        </html>
-    `;
-});
-```
-
-### Content Negotiation (HTML vs JSON)
-
-The error renderer automatically detects API requests and returns JSON:
-
-```javascript
-// Browser request → HTML response
-GET /users/999
-Accept: text/html
-
-<!DOCTYPE html>
-<html>
-<head><title>Page Not Found (404)</title></head>
-<body>
-    <h1>404 - Page Not Found</h1>
-    <p>The user you're looking for doesn't exist.</p>
-</body>
-</html>
-
-// API request → JSON response
-GET /api/users/999
-Accept: application/json
-
-{
-    "error": "Page Not Found",
-    "statusCode": 404,
-    "code": "MC_HTTP_ERROR",
-    "message": "The user you're looking for doesn't exist."
-}
-```
-
-**Detection Rules:**
-1. `Accept: application/json` header
-2. Path starts with `/api/`
-3. `Content-Type: application/json` header
-
----
-
-## Migration Guide
-
-### From Previous Versions
-
-**OLD - Static HTML in public/ folder:**
-
-```json
-{
-    "error": {
-        "404": "/public/404.html",
-        "500": "/public/500.html"
-    }
-}
-```
-
-**NEW - Dynamic templates in public/errors/:**
-
-```json
-{
-    "error": {
-        "404": "/public/errors/404.html",
-        "500": "/public/errors/500.html",
-        "401": "/public/errors/401.html",
-        "429": "/public/errors/429.html"
-    }
-}
-```
-
-### Step 1: Update Environment Config
-
-**config/environments/env.development.json:**
-
-```json
-{
-    "server": {
-        "requestTimeout": 120000
-    },
-    "error": {
-        "400": "/public/errors/400.html",
-        "401": "/public/errors/401.html",
-        "403": "/public/errors/403.html",
-        "404": "/public/errors/404.html",
-        "405": "/public/errors/405.html",
-        "422": "/public/errors/422.html",
-        "429": "/public/errors/429.html",
-        "500": "/public/errors/500.html",
-        "502": "/public/errors/502.html",
-        "503": "/public/errors/503.html",
-        "504": "/public/errors/504.html"
-    }
-}
-```
-
-### Step 2: Move Error Pages
-
-```bash
-# Create error templates directory
-mkdir -p public/errors
-
-# Move existing error pages
-mv public/404.html public/errors/
-mv public/500.html public/errors/
-
-# Create missing templates
-touch public/errors/{400,401,403,405,422,429,502,503,504}.html
-```
-
-### Step 3: Update config.js
-
-**config/initializers/config.js:**
-
-```javascript
-// Add timeout system
-master.timeout.init({
-    globalTimeout: 120000,
-    enabled: true
-});
-master.pipeline.use(master.timeout.middleware());
-
-// Add error renderer
-master.errorRenderer.init({
-    templateDir: 'public/errors',
-    environment: master.environmentType,
-    showStackTrace: master.environmentType === 'development'
-});
-```
-
-### Step 4: (Optional) Configure Route Timeouts
-
-```javascript
-// API routes: 30 seconds
-master.timeout.setRouteTimeout('/api/*', 30000);
-
-// Admin reports: 5 minutes
-master.timeout.setRouteTimeout('/admin/reports', 300000);
-```
-
----
-
-## Best Practices
-
-### Timeout Configuration
-
-1. **Set appropriate global timeout**: 120 seconds (2 minutes) is a good default
-2. **Use route-specific timeouts**: APIs should have shorter timeouts (30s)
-3. **Long operations**: Use background jobs instead of long timeouts
-4. **Disable in development**: For debugging, temporarily disable timeouts
-
-### Error Templates
-
-1. **Keep error messages user-friendly**: Don't expose technical details in production
-2. **Show stack traces in development only**: Use `showStackTrace` conditional
-3. **Provide actionable suggestions**: Help users resolve the issue
-4. **Consistent design**: Match your application's design
-5. **Test all error codes**: Ensure templates render correctly
-
-### Error Handling Strategy
-
-```javascript
-// Middleware for authentication
-master.pipeline.use(async (ctx, next) => {
-    const token = ctx.request.headers['authorization'];
-
-    if (!token) {
-        master.errorRenderer.send(ctx, 401, {
-            message: 'Authentication required',
-            suggestions: ['Sign in to access this resource']
-        });
+master.pipeline.useError(async (error, ctx, next) => {
+    if (ctx.response.headersSent) return;
+    if (error.code === 'E_TENANT') {
+        ctx.response.writeHead(400, { 'Content-Type': 'application/json' });
+        ctx.response.end(JSON.stringify({ error: 'Unknown tenant' }));
         return;
     }
-
-    try {
-        ctx.state.user = await validateToken(token);
-        await next();
-    } catch (err) {
-        master.errorRenderer.send(ctx, 403, {
-            message: 'Invalid or expired token',
-            suggestions: ['Sign in again', 'Check your token']
-        });
-    }
+    await next();                               // the next handler; the last one is the framework's
 });
 ```
 
-### Logging
-
-Both systems integrate with Winston logging:
+It does not see errors of a `master.pipeline.map()` branch either. Those answer with the plain text `Internal Server Error`, unless the branch has a handler of its own:
 
 ```javascript
-// Timeout logs
-[error] MC_REQUEST_TIMEOUT: Request timeout exceeded
-    path: /api/users
-    method: get
-    timeout: 30000
-    duration: 30150
-
-// Error logs
-[error] MC_HTTP_ERROR: Page Not Found
-    statusCode: 404
-    path: /users/999
-    method: get
-```
-
-### Monitoring
-
-```javascript
-// Check timeout stats periodically
-setInterval(() => {
-    const stats = master.timeout.getStats();
-
-    if (stats.activeRequests > 100) {
-        console.warn('High number of active requests:', stats.activeRequests);
-    }
-
-    // Log slow requests
-    stats.requests.forEach(req => {
-        if (req.elapsed > req.timeout * 0.8) {
-            console.warn(`Request close to timeout: ${req.path} (${req.elapsed}ms/${req.timeout}ms)`);
-        }
-    });
-}, 60000); // Every minute
-```
-
----
-
-## Examples
-
-### Example 1: Rate-Limited API
-
-```javascript
-// Rate limiting with custom 429 page
-const rateLimit = new Map();
-
 master.pipeline.map('/api/*', (api) => {
-    api.use(async (ctx, next) => {
-        const clientId = ctx.request.connection.remoteAddress;
-        const requests = rateLimit.get(clientId) || [];
-        const now = Date.now();
-
-        // Remove requests older than 1 minute
-        const recent = requests.filter(time => now - time < 60000);
-
-        if (recent.length >= 100) {
-            master.errorRenderer.send(ctx, 429, {
-                message: 'Rate limit exceeded (100 requests per minute)',
-                suggestions: [
-                    'Wait 60 seconds and try again',
-                    'Upgrade to a higher tier plan',
-                    'Contact support for increased limits'
-                ]
-            });
-            return;
-        }
-
-        recent.push(now);
-        rateLimit.set(clientId, recent);
-
-        await next();
+    api.use(checkTenant);
+    api.useError(async (error, ctx) => {
+        ctx.response.writeHead(500, { 'Content-Type': 'application/json' });
+        ctx.response.end(JSON.stringify({ error: 'Internal Server Error' }));
     });
 });
 ```
 
-### Example 2: Protected Admin Section
+There is no setting that replaces the HTML pages with your own. An action that expects an error catches it and answers itself:
 
 ```javascript
-// Admin section with authentication
-master.pipeline.map('/admin/*', (admin) => {
-    admin.use(async (ctx, next) => {
-        if (!ctx.state.user || !ctx.state.user.isAdmin) {
-            master.errorRenderer.send(ctx, 403, {
-                message: 'Admin access required',
-                suggestions: [
-                    'Sign in with an admin account',
-                    'Contact an administrator for access'
-                ]
-            });
-            return;
-        }
-
-        await next();
-    });
-});
-```
-
-### Example 3: Custom Error Page
-
-```javascript
-// Custom maintenance page
-master.errorRenderer.registerHandler(503, (ctx, errorData) => {
-    return `
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <title>Maintenance Mode</title>
-            <style>
-                body {
-                    font-family: Arial, sans-serif;
-                    text-align: center;
-                    padding: 50px;
-                }
-                .icon { font-size: 100px; }
-                h1 { color: #333; }
-            </style>
-        </head>
-        <body>
-            <div class="icon">🔧</div>
-            <h1>We'll be back soon!</h1>
-            <p>We're performing scheduled maintenance.</p>
-            <p>Expected completion: 2:00 PM EST</p>
-        </body>
-        </html>
-    `;
-});
-
-// Trigger maintenance mode
-if (maintenanceMode) {
-    master.pipeline.use(async (ctx, next) => {
-        master.errorRenderer.send(ctx, 503, {
-            message: 'Service temporarily unavailable'
-        });
-    });
+export default class UsersController {
+    async show(obj) {
+        const user = await this.db.User.find(obj.params.id);
+        if (!user) return this.notFound(`User ${obj.params.id} does not exist`);
+        this.ok(user);
+    }
 }
 ```
 
----
+How the client's type is recognised: [Who gets JSON errors](MODEL_BINDING.md#who-gets-json-errors). The error modules, their codes and the log: [error/README.md](../error/README.md).
 
-## API Reference
+## Practices
 
-### MasterTimeout
-
-**Methods:**
-- `init(options)` - Initialize timeout system
-- `setRouteTimeout(pattern, timeout)` - Set route-specific timeout
-- `getTimeoutForPath(path)` - Get timeout for path
-- `startTracking(ctx)` - Start timeout tracking (internal)
-- `stopTracking(requestId)` - Stop timeout tracking (internal)
-- `middleware()` - Get middleware function
-- `disable()` - Disable timeouts
-- `enable()` - Enable timeouts
-- `getStats()` - Get timeout statistics
-
-### MasterErrorRenderer
-
-**Methods:**
-- `init(options)` - Initialize error renderer
-- `render(ctx, statusCode, errorData)` - Render error page (returns string)
-- `send(ctx, statusCode, errorData)` - Render and send error response
-- `registerHandler(statusCode, handler)` - Register custom error handler
-
----
+- Set the time a little above the slowest normal request, not far above it.
+- The limits of a proxy in front must be longer than yours, or the client gets the proxy's page: `proxy_read_timeout` in Nginx is 60 seconds.
+- Log enough to find the cause: `info` of `onTimeout` has `requestId`, `path`, `method`, `timeout` and `duration`.
+- Test it: add a route that waits longer than its limit and look at the answer.
 
 ## Troubleshooting
 
-### Timeouts Not Working
+**No request ever times out.** `master.pipeline.use(master.timeout.middleware())` is missing, or it was called after `master.start()`.
 
-```javascript
-// Check if timeout system is initialized
-console.log(master.timeout.getStats());
+**The client gets no answer at all, only a closed connection.** That was one of the server limits, or `requestTimeout` of `serverSettings()`. `requestTimeout` in the environment file
+counts only when your code passes it on: `master.serverSettings(master.env.server)`.
 
-// Ensure middleware is registered
-master.pipeline.use(master.timeout.middleware());
+**A request hangs without end.** An action or a minimal handler that sends nothing and returns nothing leaves the request open. The timeout middleware ends it.
 
-// Check if enabled
-if (!master.timeout.getStats().enabled) {
-    master.timeout.enable();
-}
-```
-
-### Error Templates Not Found
-
-```bash
-# Check if templates exist
-ls public/errors/
-
-# Check error renderer config
-console.log(master.errorRenderer.templateDir);
-
-# Ensure init was called
-master.errorRenderer.init({
-    templateDir: 'public/errors'
-});
-```
-
-### Stack Traces Not Showing
-
-```javascript
-// Ensure showStackTrace is true
-master.errorRenderer.init({
-    showStackTrace: true  // Force enable for debugging
-});
-
-// Check environment
-console.log(master.environmentType); // Should be 'development'
-```
-
----
-
-## Performance Impact
-
-- **Timeout tracking**: ~0.1ms overhead per request
-- **Error rendering**: ~1-2ms for template rendering
-- **Memory usage**: ~100 bytes per active request
-
-Both systems are highly optimized and production-ready.
-
----
-
-## Support
-
-For questions or issues:
-- **GitHub Issues**: https://github.com/alexanderrich/mastercontroller/issues
-- **Documentation**: https://github.com/alexanderrich/mastercontroller
-
----
-
-**Production-Ready ✓** | **Battle-Tested ✓** | **Rails/Django Inspired ✓**
+**`Timeout must be between…` at startup.** `globalTimeout` and the times of paths must be between 1,000 and 3,600,000.
