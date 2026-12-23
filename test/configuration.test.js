@@ -166,3 +166,37 @@ test('2.15.0: a required file that breaks while the app runs leaves everything a
     assert.match(line()?.message ?? 'nothing was logged', /not valid JSON.*last good configuration stays/);
     assert.equal(cfg.get('Smtp:host'), 'base');
 });
+
+test('2.16.0: a file that is missing for a moment keeps its values and is watched again', { timeout: 20000 }, async (t) => {
+    for (const optional of [true, false]) {
+        const root = makeRoot();
+        const file = path.join(root, 'config', 'appsettings.json');
+        const cfg = new ConfigurationRoot({ root, environment: 'staging', argv: [] }).addJsonFile(file, { optional, reloadOnChange: true }).build();
+        t.after(() => cfg.close());
+        const host = async (wanted) => { for (let i = 0; i < 100 && cfg.get('Smtp:host') !== wanted; i++) await sleep(50); return cfg.get('Smtp:host'); };
+        const write = (text) => fs.writeFileSync(file, JSON.stringify({ Smtp: { host: text } }));
+        // Watching begins a moment after build(): write until it is seen
+        for (let i = 0; i < 100 && cfg.get('Smtp:host') !== 'first'; i++) { write('first'); await sleep(50); }
+
+        logged.length = 0;
+        fs.unlinkSync(file);
+        const line = () => logged.find((entry) => entry.code === 'MC_CONFIG_SOURCE_FAILED');
+        for (let i = 0; i < 100 && !line(); i++) await sleep(50);
+        assert.match(line()?.message ?? 'nothing was logged', /appsettings\.json\. .*last good .*stays? in use/);
+        assert.equal(cfg.get('Smtp:host'), 'first', `while it is missing, optional: ${optional}`);
+
+        write('second');
+        assert.equal(await host('second'), 'second', `when it is back, optional: ${optional}`);
+        write('third');
+        assert.equal(await host('third'), 'third', `when it changes again, optional: ${optional}`);
+    }
+});
+
+test('2.16.0: an optional file that was never there has no values to keep, and nobody waits for it', () => {
+    const root = makeRoot();
+    logged.length = 0;
+    const cfg = new ConfigurationRoot({ root, environment: 'staging', argv: [] }).addJsonFile('config/later.json', { reloadOnChange: true }).build().reload();
+    assert.deepEqual(cfg.toJSON(), {});
+    assert.deepEqual(cfg._watchers, []);
+    assert.deepEqual(logged.filter((entry) => entry.code === 'MC_CONFIG_SOURCE_FAILED'), []);
+});

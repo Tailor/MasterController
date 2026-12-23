@@ -52,6 +52,9 @@ before routing (a static file, a health check, `/openapi.json`, an answer of you
 An incoming `X-Request-Id` is used when it has 1 to 128 letters, digits, `.`, `_` or `-`. Anything else is replaced by a new id.
 In a controller, `this.getRequestId()` is this id, for example to show it on an error page.
 
+A request has one id. The [framework's own lines](#the-frameworks-own-lines) about a body, an upload or a timeout have it as `requestId`, also those written before the request scope begins. An answer that is sent before the scope has no `X-Request-Id` header:
+look for its `errorId`. The line with the `errorId` has the `requestId` as well.
+
 ## What is not redacted
 
 Redaction replaces values by their key: in `properties` and scopes, in nested objects and lists, and where a message has them in braces (`log.info('token {token}', { token })`). It does not change:

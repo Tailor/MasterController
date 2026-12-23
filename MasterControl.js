@@ -18,7 +18,7 @@ import SecurityEnforcement from './security/SecurityEnforcement.js';
 import { MasterPipeline } from './MasterPipeline.js';
 import { MasterTimeout } from './MasterTimeout.js';
 import { MasterRouter } from './MasterRouter.js';
-import { MasterRequest, RequestError, parseRequestUrl } from './MasterRequest.js';
+import { MasterRequest, RequestError, parseRequestUrl, closeAfterBody } from './MasterRequest.js';
 import { MasterCors } from './MasterCors.js';
 import { MasterSocket } from './MasterSocket.js';
 import { MasterTemp } from './MasterTemp.js';
@@ -52,7 +52,7 @@ import { AuthenticationService, MasterAuthActions } from './security/MasterAuth.
 import { MasterResults, validate as validateModel, bindRequest, problemTypeFor } from './security/MasterModelBinding.js';
 import { ConfigurationRoot, OptionsManager, hostEnvironment } from './MasterConfiguration.js';
 import { HostedServiceManager, BackgroundService, PeriodicTimerService, BackgroundTaskQueue, QueuedHostedService } from './MasterHosting.js';
-import { LoggerFactory, consoleProvider, memoryProvider, requestLoggingScope } from './MasterLogging.js';
+import { LoggerFactory, consoleProvider, memoryProvider, requestLoggingScope, requestIdOf } from './MasterLogging.js';
 import { DistributedCache, MemoryCacheStore, RedisCacheStore, OutputCache, compressionMiddleware } from './MasterCaching.js';
 import { OpenApiGenerator, openApiMiddleware } from './MasterOpenApi.js';
 import { TestClient, createTestClient } from './MasterTesting.js';
@@ -1728,6 +1728,7 @@ class MasterControl {
         // requestLoggerMiddleware with explicit field redaction.
 
         try {
+            closeAfterBody(req, res);
             const parsedUrl = parseRequestUrl(req.url);
             const pathname = parsedUrl.pathname;
 
@@ -1945,6 +1946,7 @@ class MasterControl {
                 code: refused ? error.code : 'MC_ERR_PIPELINE',
                 message: refused ? error.message : 'Error in middleware pipeline',
                 errorId: errorId,
+                requestId: requestIdOf(ctx.request),
                 error: error.message,
                 stack: refused ? undefined : error.stack,
                 path: ctx.request.url,

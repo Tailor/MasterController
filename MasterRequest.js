@@ -10,7 +10,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
 import { logger } from './error/MasterErrorLogger.js';
-import { acceptedRequestId } from './MasterLogging.js';
+import { requestIdOf } from './MasterLogging.js';
 
 // Content Type Constants
 const CONTENT_TYPES = {
@@ -36,7 +36,7 @@ const SIZE_LIMITS = {
 // The status of a request whose client left before there was an answer (the number nginx uses)
 const CLIENT_CLOSED_REQUEST = 499;
 
-// A refused body is read to its end and thrown away, so that the client can read the answer; not longer than this
+// What is left of a body after its answer is read and thrown away, so that the client can read the answer; not longer than this
 const DRAIN_TIMEOUT_MS = 30000;
 
 // Why a body was not read to its end: the second argument of the callbacks of the body readers
@@ -57,13 +57,37 @@ class RequestError extends Error {
     }
 }
 
-/** Read what is left of a refused request and drop it. */
+/** Read what is left of the body of a request and drop it, until the client leaves or the time is over. */
 function drain(request) {
     if (typeof request.resume !== 'function' || request.readableEnded || request.destroyed) return;
-    const timer = setTimeout(() => request.destroy(), DRAIN_TIMEOUT_MS);
+    const { socket } = request;
+    const giveUp = () => request.destroy();
+    const timer = setTimeout(giveUp, DRAIN_TIMEOUT_MS);
     timer.unref();
-    request.once('close', () => clearTimeout(timer));
+    socket?.once('close', giveUp);
+    request.once('close', () => { clearTimeout(timer); socket?.off('close', giveUp); });
     request.resume();
+}
+
+/**
+ * Let a client read an answer that comes before the end of its body. When the connection ends with the
+ * answer (`Connection: close`), Node closes it at once. What the client is still sending then meets a closed
+ * connection, the system resets it, and the answer can be lost. So close our side only, and the rest when
+ * the body is in (RFC 9112, 9.6).
+ */
+function closeAfterBody(request, response) {
+    // Before Node's own listener, which calls socket.destroySoon()
+    response.prependListener('finish', () => {
+        const { socket } = request;
+        if (request.complete || !socket || socket.destroyed) return;
+        const { destroySoon } = socket;
+        socket.destroySoon = () => {
+            socket.end();
+            request.once('close', () => destroySoon.call(socket));
+            drain(request);
+        };
+        request.once('close', () => { socket.destroySoon = destroySoon; });
+    });
 }
 
 /**
@@ -123,8 +147,6 @@ function parseRequestUrl(rawUrl) {
  */
 class MasterRequest{
     // One instance serves every request, so nothing about a request may be kept on it.
-    // Ids are held by request object and go with it.
-    static #requestIds = new WeakMap();
 
     constructor(master) {
         // Constructor injection (replaces previous lazy require pattern)
@@ -457,8 +479,8 @@ class MasterRequest{
                             $that.fetchData(request, answered((data) => { parsed.formData = data; }));
                         break
                         default:
-                            var errorMessage = `Cannot parse - We currently support text/plain, text/html, application/json, multipart/form-data, and application/x-www-form-urlencoded - your sending us = ${contentType.type}`;
-                            resolve(errorMessage);
+                            // The action reads this body itself. The query is there as always.
+                            resolve(parsed);
                             logger.warn({
                                 code: 'MC_REQ_UNSUPPORTED_CONTENT_TYPE',
                                 message: 'Unsupported content type',
@@ -551,8 +573,8 @@ class MasterRequest{
   /**
    * Get or generate request ID for tracing
    *
-   * Checks for x-request-id header first (1 to 128 letters, digits, `.`, `_` and `-`), then
-   * generates a unique ID. Used for correlating logs and tracking requests through the system.
+   * The x-request-id header (1 to 128 letters, digits, `.`, `_` and `-`) or a generated id: the
+   * same one for the whole request, in the log and in the answer.
    *
    * @param {Request} request - HTTP request the id is for
    * @returns {string} Unique request identifier
@@ -561,12 +583,7 @@ class MasterRequest{
    * logger.info({ requestId: reqId, message: 'Processing request' });
    */
   getRequestId(request) {
-      let id = MasterRequest.#requestIds.get(request);
-      if (!id) {
-          id = acceptedRequestId(request?.headers?.['x-request-id']) || `req_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
-          if (request) MasterRequest.#requestIds.set(request, id);
-      }
-      return id;
+      return requestIdOf(request);
   }
 
   /**
@@ -1060,4 +1077,4 @@ class MasterRequest{
   }
 }
 
-export { MasterRequest, RequestError, parseRequestUrl };
+export { MasterRequest, RequestError, parseRequestUrl, closeAfterBody };

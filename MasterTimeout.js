@@ -14,6 +14,7 @@
  */
 
 import { logger } from './error/MasterErrorLogger.js';
+import { requestIdOf } from './MasterLogging.js';
 
 // Configuration Constants
 const TIMEOUT_CONFIG = {
@@ -267,16 +268,19 @@ class MasterTimeout {
             return; // do NOT call next(); do NOT throw
         }
 
-        const requestId = this._generateRequestId();
+        // The key of this list, and not the id of the request: a client may send one X-Request-Id twice
+        const key = this._generateKey();
+        const requestId = requestIdOf(ctx.request);
         const path = ctx.pathName || (ctx.request && ctx.request.url) || '/';
         const timeout = this.getTimeoutForPath(path);
         const startTime = Date.now();
 
         const timer = setTimeout(() => {
-            this._handleTimeout(requestId, ctx, startTime);
+            this._handleTimeout(key, ctx, startTime);
         }, timeout);
 
-        this.activeRequests.set(requestId, {
+        this.activeRequests.set(key, {
+            requestId,
             timer,
             timeout,
             startTime,
@@ -293,11 +297,11 @@ class MasterTimeout {
         // Attach cleanup to response finish (with error handling)
         try {
             ctx.response.once('finish', () => {
-                this.stopTracking(requestId);
+                this.stopTracking(key);
             });
 
             ctx.response.once('close', () => {
-                this.stopTracking(requestId);
+                this.stopTracking(key);
             });
         } catch (err) {
             logger.warn({
@@ -308,24 +312,24 @@ class MasterTimeout {
             });
         }
 
-        return requestId;
+        return key;
     }
 
     /**
      * Stop timeout tracking for request
      *
-     * @param {String} requestId - Request ID
+     * @param {String} key - What startTracking() returned
      * @returns {Boolean} - True if request was found and stopped
-     * @throws {TypeError} If requestId is not a string
+     * @throws {TypeError} If key is not a string
      */
-    stopTracking(requestId) {
+    stopTracking(key) {
         // Input validation
-        if (typeof requestId !== 'string' || !requestId) {
-            throw new TypeError('Request ID must be a non-empty string');
+        if (typeof key !== 'string' || !key) {
+            throw new TypeError('stopTracking() needs what startTracking() returned');
         }
 
         // Race condition protection: check if request still exists
-        const tracked = this.activeRequests.get(requestId);
+        const tracked = this.activeRequests.get(key);
 
         if (tracked) {
             clearTimeout(tracked.timer);
@@ -334,7 +338,7 @@ class MasterTimeout {
             const duration = Date.now() - tracked.startTime;
             this.metrics.totalDuration += duration;
 
-            this.activeRequests.delete(requestId);
+            this.activeRequests.delete(key);
             return true;
         }
 
@@ -345,17 +349,19 @@ class MasterTimeout {
      * Handle request timeout
      *
      * @private
-     * @param {String} requestId - Request ID
+     * @param {String} key - What startTracking() returned
      * @param {Object} ctx - Request context
      * @param {Number} startTime - Request start timestamp
      */
-    _handleTimeout(requestId, ctx, startTime) {
+    _handleTimeout(key, ctx, startTime) {
         // Race condition protection: check if request still exists
-        const tracked = this.activeRequests.get(requestId);
+        const tracked = this.activeRequests.get(key);
 
         if (!tracked) {
             return; // Already cleaned up
         }
+
+        const { requestId } = tracked;
 
         const duration = Date.now() - startTime;
 
@@ -408,10 +414,10 @@ class MasterTimeout {
 
         // Cleanup
         try {
-            this.stopTracking(requestId);
+            this.stopTracking(key);
         } catch (err) {
-            // If stopTracking throws (invalid requestId), just delete directly
-            this.activeRequests.delete(requestId);
+            // If stopTracking throws (invalid key), just delete directly
+            this.activeRequests.delete(key);
         }
     }
 
@@ -479,7 +485,7 @@ class MasterTimeout {
         const now = Date.now();
         let cleanedCount = 0;
 
-        for (const [requestId, tracked] of this.activeRequests.entries()) {
+        for (const [key, tracked] of this.activeRequests.entries()) {
             const elapsed = now - tracked.startTime;
 
             // If request has been active for more than 2x its timeout, force cleanup
@@ -487,13 +493,13 @@ class MasterTimeout {
                 logger.warn({
                     code: 'MC_TIMEOUT_STALE_REQUEST',
                     message: 'Cleaning up stale request',
-                    requestId,
+                    requestId: tracked.requestId,
                     elapsed,
                     timeout: tracked.timeout
                 });
 
                 clearTimeout(tracked.timer);
-                this.activeRequests.delete(requestId);
+                this.activeRequests.delete(key);
                 cleanedCount++;
             }
         }
@@ -521,24 +527,24 @@ class MasterTimeout {
                 return;
             }
 
-            let requestId = null;
+            let key = null;
 
             try {
-                requestId = $that.startTracking(ctx);
-                if (requestId === undefined) return; // load shedding: the 503 is sent, the action must not run
-                ctx.requestId = requestId;
+                key = $that.startTracking(ctx);
+                if (key === undefined) return; // load shedding: the 503 is sent, the action must not run
+                ctx.requestId = requestIdOf(ctx.request);
 
                 if (typeof next === 'function') await next();
             } catch (err) {
                 // Stop tracking on error (with error handling)
-                if (requestId) {
+                if (key) {
                     try {
-                        $that.stopTracking(requestId);
+                        $that.stopTracking(key);
                     } catch (stopErr) {
                         logger.warn({
                             code: 'MC_TIMEOUT_STOP_FAILED',
                             message: 'Failed to stop tracking on error',
-                            requestId,
+                            requestId: requestIdOf(ctx.request),
                             error: stopErr.message
                         });
                     }
@@ -590,7 +596,7 @@ class MasterTimeout {
 
         // Clear all active request timers
         let clearedCount = 0;
-        for (const [requestId, tracked] of this.activeRequests.entries()) {
+        for (const tracked of this.activeRequests.values()) {
             clearTimeout(tracked.timer);
             clearedCount++;
         }
@@ -624,8 +630,8 @@ class MasterTimeout {
      */
     getStats() {
         const now = Date.now();
-        const activeRequests = Array.from(this.activeRequests.entries()).map(([id, data]) => ({
-            requestId: id,
+        const activeRequests = Array.from(this.activeRequests.values()).map((data) => ({
+            requestId: data.requestId,
             path: data.path,
             method: data.method,
             timeout: data.timeout,
@@ -713,12 +719,12 @@ class MasterTimeout {
     }
 
     /**
-     * Generate unique request ID
+     * Generate a unique key for the list of active requests
      *
      * @private
-     * @returns {String} - Unique request ID
+     * @returns {String}
      */
-    _generateRequestId() {
+    _generateKey() {
         const timestamp = Date.now();
         const random = Math.random().toString(36).substring(2, TIMEOUT_CONFIG.REQUEST_ID_LENGTH);
         return `req_${timestamp}_${random}`;

@@ -123,7 +123,7 @@ class SecurityMiddleware {
         this.csrfTokenExpiry = options.csrfTokenExpiry || 3600000; // 1 hour
 
         // CORS config
-        this.corsOrigins = options.corsOrigins || ['*'];
+        this.corsOrigins = [].concat(options.corsOrigins || '*');
         this.corsMethods = options.corsMethods || ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'];
         this.corsHeaders = options.corsHeaders || ['Content-Type', 'Authorization', 'X-Requested-With'];
 
@@ -252,10 +252,12 @@ class SecurityMiddleware {
         const wildcard = this.corsOrigins.includes('*');
         const explicitlyAllowed = origin && this.corsOrigins.includes(origin);
 
+        // With a list, every answer depends on the origin: also the one that is not in it, or has none
+        if (this.corsOrigins.some((allowed) => allowed !== '*')) appendVary(res, 'Origin');
+
         if (explicitlyAllowed) {
             res.setHeader('Access-Control-Allow-Origin', origin);
             res.setHeader('Access-Control-Allow-Credentials', 'true');
-            appendVary(res, 'Origin');
             res.setHeader('Access-Control-Allow-Methods', this.corsMethods.join(', '));
             res.setHeader('Access-Control-Allow-Headers', this.corsHeaders.join(', '));
             res.setHeader('Access-Control-Max-Age', '86400');

@@ -5,6 +5,8 @@
  *  - a Content-Type that cannot be read is answered with 400; a body without one is left alone
  *  - when the client leaves before its body is complete, the action does not run
  *  - master.cors adds to a Vary header that is there already
+ *  - 2.16.0: a body of another type is left to the action, and the query is there as always
+ *  - 2.16.0: with a list of origins, every answer of pipelineCors() varies by the origin
  */
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -38,6 +40,7 @@ before(async () => {
         m.cors.init({ origin: [PAGE], credentials: true, exposeHeaders: ['X-Total-Count'] });
         m.pipeline.useError(async (error, ctx, next) => { handled.push(error.code || error.message); await next(); });
         m.map.post('/save', (o) => { ran.push('save'); return { got: o.params.formData === undefined ? null : Object.keys(o.params.formData), page: o.params.query?.page ?? null }; });
+        m.map.post('/feed', async (o) => { let text = ''; for await (const chunk of o.request) text += chunk; return { text, form: o.params.formData ?? null, page: o.params.query?.page ?? null }; });
         m.map.get('/page', () => ({ ok: true }));
         m.map.get('/simple/page', () => ({ ok: true }));
     }));
@@ -97,6 +100,11 @@ test('a body without a Content-Type is left alone, however its length is given',
     assert.deepEqual([inChunks.status, JSON.parse(inChunks.text)], [200, { got: null, page: '2' }]);
 });
 
+test('a body of a type the framework does not read is left to the action, with the query', async () => {
+    const answer = await send(port, { method: 'POST', path: '/feed?page=2', body: '<a/>', headers: { 'content-type': 'application/xml' } });
+    assert.deepEqual([answer.status, JSON.parse(answer.text)], [200, { text: '<a/>', form: null, page: '2' }]);
+});
+
 test('when the client leaves before its body is complete, nothing runs', async () => {
     for (const [type, half] of [
         ['application/json', '{"name":"an'],
@@ -131,4 +139,21 @@ test('master.cors adds to a Vary header', async () => {
 test('pipelineCors() adds to a Vary header', async () => {
     const answer = await send(port, { path: '/simple/page', headers: { origin: PAGE } });
     assert.match(answer.headers.vary, /^Accept-Encoding, Origin\b/);
+});
+
+test('with a list of origins, every answer of pipelineCors() varies by the origin', async () => {
+    const answer = async (corsOrigins, origin) => {
+        const headers = {};
+        const response = { getHeader: (name) => headers[name], setHeader: (name, value) => { headers[name] = value; } };
+        await pipelineCors({ corsOrigins })({ request: { method: 'GET', headers: { origin } }, response }, () => {});
+        return [headers['Access-Control-Allow-Origin'], headers.Vary];
+    };
+    assert.deepEqual(await answer([PAGE], PAGE), [PAGE, 'Origin']);
+    assert.deepEqual(await answer([PAGE], 'https://other.example'), [undefined, 'Origin']);
+    assert.deepEqual(await answer([PAGE], undefined), [undefined, 'Origin'], 'a request of the same site, whose answer a cache may keep');
+    assert.deepEqual(await answer([PAGE, '*'], 'https://other.example'), ['*', 'Origin']);
+    assert.deepEqual(await answer(PAGE, PAGE), [PAGE, 'Origin'], 'one origin without a list');
+    // For everybody the same answer: nothing to vary by
+    assert.deepEqual(await answer(undefined, PAGE), ['*', undefined]);
+    assert.deepEqual(await answer([], PAGE), [undefined, undefined]);
 });

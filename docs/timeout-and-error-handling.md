@@ -134,7 +134,7 @@ master.pipeline.useError(async (error, ctx, next) => {
 });
 ```
 
-It does not see errors of a `master.pipeline.map()` branch either. Those answer with the plain text `Internal Server Error`, unless the branch has a handler of its own:
+An error in a `master.pipeline.map()` branch goes to the handlers of the branch first. When it has none, or they call `next()`, the error goes on to the handlers above. So a branch can answer in its own way:
 
 ```javascript
 master.pipeline.map('/api/*', (api) => {
@@ -164,7 +164,7 @@ How the client's type is recognised: [Who gets JSON errors](MODEL_BINDING.md#who
 
 - Set the time a little above the slowest normal request, not far above it.
 - The limits of a proxy in front must be longer than yours, or the client gets the proxy's page: `proxy_read_timeout` in Nginx is 60 seconds.
-- Log enough to find the cause: `info` of `onTimeout` has `requestId`, `path`, `method`, `timeout` and `duration`.
+- Log enough to find the cause: `info` of `onTimeout` has `requestId`, `path`, `method`, `timeout` and `duration`. The `requestId` is [the one in the log](LOGGING.md#which-log-lines-carry-a-request-id).
 - Test it: add a route that waits longer than its limit and look at the answer.
 
 ## Troubleshooting

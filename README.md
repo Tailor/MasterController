@@ -25,6 +25,7 @@ MasterController is an MVC server framework for Node.js. It has a middleware pip
 
 | Version | What changed |
 |---|---|
+| **2.16.0** | **Repairs.** An answer that comes before the end of the body, such as a `413`, reaches the client also when the connection ends with it. The log of the framework has the id of the request and the `errorId` of the answer. A configuration file that is missing for a moment keeps its values. **Read [what an app may have to change](CHANGELOG.md#2160--answers-arrive).** |
 | **2.15.0** | **Repairs.** A CSRF token survives the timed change of the session id, a refused body can be read by a page on another address, an action does not run when its client left half way, and a configuration file that breaks while the app runs keeps its last good values. A file without middleware in a folder of `discoverMiddleware()` stops the start. **Read [what an app may have to change](CHANGELOG.md#2150--small-things-as-described).** |
 | **2.14.0** | **Security and repairs.** Filters, `requireHTTPS()`, rate limits, the Redis limiter and CSRF store, claims policies, cleaning of HTML, the output cache and log redaction do what their guides say. Your own action wins over a framework method of the same name. Route values arrive decoded and unchanged. A body that is too large gets `413`. **Read [what an app may have to change](CHANGELOG.md#2140--what-protects-something-protects-it).** |
 | **2.13.2** | A request keeps its [scoped services](#masteraddscopedname-class), such as its database context, until its work is done, also when the browser leaves early or the action answers first and goes on working. `config/load.js` may be async. |
@@ -428,7 +429,7 @@ master.pipeline.map('/api/*', (api) => {
 
 - Write the path in small letters. The path of the request is turned to small letters before it is compared.
 - Always answer or call `next()`. In a branch, a middleware that does neither does not stop the request.
-- An error in a branch goes to the `useError()` of that branch. The `useError()` of the app does not see it.
+- An error in a branch goes to the `useError()` of that branch first. Without one, or when it calls `next()`, the error goes to the `useError()` of the app.
 - To ask for a signed-in user, `authorize` on routes and controllers is the shorter way: [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md).
 
 #### `master.pipeline.useError(errorHandler)`
@@ -1805,7 +1806,8 @@ master.request.init({
 ```
 
 - A body over its limit is answered with `413` and the code `MC_REQ_BODY_TOO_LARGE`, before the action runs. An upload has the code `MC_REQ_UPLOAD_REFUSED`.
-- A `Content-Type` that cannot be read is answered with `400` and the code `MC_REQ_REFUSED`. A body without a `Content-Type` is left alone: `obj.params.formData` is missing.
+- A `Content-Type` that cannot be read is answered with `400` and the code `MC_REQ_REFUSED`. A body without a `Content-Type`, or of another type such as `application/xml`, is left alone: `obj.params.formData` is missing, and your action reads `obj.request` itself. No limit above holds for it.
+- An answer may come before the body is complete. The client can read it, because the server goes on reading for up to 30 seconds and drops what comes. A connection that ends with the answer is closed after that.
 - When the client leaves before its body is complete, the action does not run and your `useError()` handlers are not called. The log has one line with `MC_REQ_ABORTED` or `MC_REQ_UPLOAD_ABORTED`.
 - Multipart options are those of [formidable](https://github.com/node-formidable/formidable) 3.
 - With `disableFormidableMultipartFormData: true` the framework leaves uploads alone, and your action reads `obj.request` itself.
@@ -2268,7 +2270,7 @@ There is no setting for error pages of your own. Let the proxy replace them, in 
 
 ### Global Error Handler (Pipeline)
 
-`useError()` answers errors of **middleware**. It does not see errors of actions, nor those inside a `pipeline.map()` branch, which has a `useError()` of its own.
+`useError()` answers errors of **middleware**. It does not see errors of actions. An error inside a `pipeline.map()` branch goes to the `useError()` of the branch first, and comes here when the branch has none or its handler calls `next()`.
 
 ```javascript
 master.pipeline.useError(async (error, ctx, next) => {
@@ -2326,7 +2328,7 @@ logger.warn({
 });
 ```
 
-Of the object only `code`, `message`, `component`, `file`, `line`, `route`, `context`, `stack` and `originalError` are used. Do not log passwords or whole request bodies. The settings, and how to send errors to a service such as Sentry, are in [error/README.md](error/README.md#the-log).
+Of the object only `code`, `message`, `component`, `file`, `line`, `route`, `requestId`, `errorId`, `context`, `stack` and `originalError` are used. Do not log passwords or whole request bodies. The settings, and how to send errors to a service such as Sentry, are in [error/README.md](error/README.md#the-log).
 
 ---
 

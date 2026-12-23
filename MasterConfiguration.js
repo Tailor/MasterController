@@ -25,6 +25,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { logger } from './error/MasterErrorLogger.js';
 
+// How often to look for a watched file that has been taken away
+const MISSING_FILE_INTERVAL_MS = 250;
+
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** Deep-merge b into a (objects merged, everything else replaced). */
@@ -137,7 +140,10 @@ export class ConfigurationRoot {
             let part;
             try { part = src.good = src.load(src.good) || {}; }
             catch (err) {
-                if (src.optional === false) throw err;
+                if (src.optional === false) {
+                    if (this._built) this._installWatchers();   // the one that failed is another file by now, or none
+                    throw err;
+                }
                 // An optional file may be missing. One that is there and cannot be read is a mistake: say so.
                 logger.error({
                     code: 'MC_CONFIG_SOURCE_FAILED',
@@ -181,27 +187,39 @@ export class ConfigurationRoot {
     _installWatchers() {
         for (const w of this._watchers) { try { w.close(); } catch (_) { /* ignore */ } }
         this._watchers = [];
+        const changed = () => {
+            try { this.reload(); }
+            catch (err) {   // a file with `optional: false`: everything stays as it was
+                logger.error({ code: 'MC_CONFIG_SOURCE_FAILED', message: `${err.message}. The last good configuration stays in use.` });
+            }
+        };
         for (const src of this._sources) {
-            if (src.kind !== 'json' || !src.reloadOnChange || !fs.existsSync(src.path)) continue;
-            try {
-                const w = fs.watch(src.path, { persistent: false }, () => {
-                    try { this.reload(); }
-                    catch (err) {   // a file with `optional: false`: everything stays as it was
-                        logger.error({ code: 'MC_CONFIG_SOURCE_FAILED', message: `${err.message}. The last good configuration stays in use.` });
-                    }
-                });
-                this._watchers.push(w);
-            } catch (_) { /* platform without fs.watch */ }
+            if (src.kind !== 'json' || !src.reloadOnChange) continue;
+            let watcher;
+            try { watcher = fs.watch(src.path, { persistent: false }, changed); src.seen = true; }
+            catch (err) {
+                // It was never there, or this platform has no fs.watch
+                if (err.code !== 'ENOENT' || !src.seen) continue;
+                // It was taken away: look for it until it is back and has something in it
+                const timer = setInterval(() => { if (fs.statSync(src.path, { throwIfNoEntry: false })?.size) changed(); }, MISSING_FILE_INTERVAL_MS);
+                timer.unref();
+                watcher = { close: () => clearInterval(timer) };
+            }
+            this._watchers.push(watcher);
         }
     }
     close() { for (const w of this._watchers) { try { w.close(); } catch (_) { /* ignore */ } } this._watchers = []; }
 
     _readJson(file, optional, good) {
-        if (!fs.existsSync(file)) { if (optional) return {}; throw new Error(`Configuration file not found: ${file}`); }
+        // An editor or a deployment may remove or empty a file before it writes it again: that takes no values away
+        const hadValues = good && Object.keys(good).length > 0;
+        if (!fs.existsSync(file)) {
+            if (hadValues || !optional) throw new Error(`Configuration file not found: ${file}`);
+            return {};
+        }
         const text = fs.readFileSync(file, 'utf8');
         if (!text.trim()) {
-            // An editor may empty a file before it writes it again: that takes no values away
-            if (good && Object.keys(good).length) throw new Error(`Configuration file ${file} is empty`);
+            if (hadValues) throw new Error(`Configuration file ${file} is empty`);
             return {};
         }
         try { return JSON.parse(text); } catch (err) { throw new Error(`Configuration file ${file} is not valid JSON: ${err.message}`); }

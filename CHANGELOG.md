@@ -1,5 +1,40 @@
 # MasterController Changelog
 
+## 2.16.0 — answers arrive
+
+**Upgrade.** `npm install mastercontroller@^2.16.0`. Smaller repairs again, each with a test that fails
+on 2.15.0. Most apps have nothing to change.
+
+### What an app may have to change
+
+- **Metrics without `prom-client` have the `prefix` that you gave to `PrometheusExporter`.** They had
+  `mastercontroller_` whatever it was. If you set a `prefix`, change the names in your dashboards and
+  alerts. With `prom-client`, and without a `prefix` of your own, the names stay.
+- **A configuration file that is deleted while the app runs keeps its values until the next start.** To
+  take them out at once, write `{}` into it.
+- **`master.request.getRequestParam()`, called by hand, answers with `{ query }` for a body of another
+  type**, such as `application/xml`. It was a text that began with "Cannot parse".
+- **Generated request ids are UUIDs everywhere.** Some began with `req_`.
+
+### Repairs
+
+- **An answer that comes before the end of the body reaches the client.** When the client had asked for
+  `Connection: close`, the server closed the connection while the client was still sending. The client then
+  saw a broken connection and no `413`: the larger the body, the more often. The repair holds for every
+  answer that does not wait for the body, also a `404` or one of your own. The server reads the rest for
+  up to 30 seconds and drops it.
+- **Query values.** `obj.params.query` is there with a body of a type that the framework does not read.
+- **Configuration.** A watched file that is removed and written again, as some editors and deployments do,
+  keeps its last good values in between and is watched again when it is back. That is so for a file with
+  `optional: false` too.
+- **The log.** The lines of the framework have the `errorId` of the answer and the `requestId`. Both were
+  dropped. The `requestId` is one for the whole request: the `X-Request-Id` of the answer, the log of the
+  app, the lines about the body and those about a timeout.
+- **CORS.** With a list of origins, `pipelineCors()` sends `Vary: Origin` with every answer, also to an
+  origin that is not in the list. A cache could give that answer to a page that is.
+- **Guides.** What `useError()` sees of a `map()` branch, and what `MC_ERR_CONTROLLER_NOT_FOUND` means,
+  is described as it has been since 2.14.0.
+
 ## 2.15.0 — small things as described
 
 **Upgrade.** `npm install mastercontroller@^2.15.0`. Eleven smaller repairs. Each has a test that

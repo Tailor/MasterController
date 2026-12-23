@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { LoggerFactory, memoryProvider, consoleProvider, normalizeLevel } from '../MasterLogging.js';
 import { ConfigurationRoot } from '../MasterConfiguration.js';
 import masterSingleton, { MasterControl } from '../MasterControl.js';
-import { boot } from './helpers.js';
+import { boot, send, logged } from './helpers.js';
 
 test('levels, categories (longest prefix wins), templates, props/error, redaction, providers, enrichers', async () => {
     const cfg = new ConfigurationRoot().addInMemory({ Logging: { LogLevel: { Default: 'warn', 'Orders': 'debug', 'Orders.Payments': 'error' } } }).build();
@@ -131,6 +131,42 @@ test('2.15.0: getRequestId() of controllers is the id of the answer and the log'
     // Without the log of requests the header still counts, by the same rule
     const { client: quiet } = await ask(false);
     assert.equal((await idOf(quiet, 'req-abc-123'))[0], 'req-abc-123');
-    assert.match((await idOf(quiet))[0], /^req_/);
-    assert.match((await idOf(quiet, 'not <an> id'))[0], /^req_/);
+    assert.match((await idOf(quiet))[0], /^[0-9a-f-]{36}$/);
+    assert.match((await idOf(quiet, 'not <an> id'))[0], /^[0-9a-f-]{36}$/);
+});
+
+test('2.16.0: every line about a request has the id of its answer, also the one about its body', async (t) => {
+    const mem = memoryProvider();
+    let told;
+    const { client, port, master } = await boot((m) => {
+        m.logging.addProvider(mem);
+        m.request.init({ maxTextSize: 10 });
+        m.timeout.init({ globalTimeout: 1000, onTimeout: (ctx, info) => { told = info.requestId; } });
+        m.pipeline.use(m.timeout.middleware());
+        m.map.post('/feed', function () { return { own: this.getRequestId() }; });
+        m.map.get('/slow', (o) => new Promise((go) => { o.response.once('close', go); }));
+    });
+    t.after(() => client.close());
+    const line = (code) => logged.find((entry) => entry.code === code);
+
+    // The body is read before the scope of the request begins
+    logged.length = 0;
+    const answer = await send(port, { method: 'POST', path: '/feed', body: '<a/>', headers: { 'content-type': 'application/xml' } });
+    const id = answer.headers['x-request-id'];
+    assert.match(id, /^[0-9a-f-]{36}$/);
+    assert.deepEqual([line('MC_REQ_UNSUPPORTED_CONTENT_TYPE').requestId, JSON.parse(answer.text).own, mem.entries.at(-1).scope.requestId], [id, id, id]);
+
+    // A refused body: the line with the reason and the one with the errorId of the answer belong together
+    const refused = await send(port, { method: 'POST', path: '/feed', body: 'x'.repeat(20), headers: { 'content-type': 'text/plain' } });
+    assert.equal(refused.status, 413);
+    assert.equal(line('MC_REQ_BODY_TOO_LARGE').errorId, JSON.parse(refused.text).errorId);
+    assert.equal(line('MC_REQ_BODY_TOO_LARGE').requestId, line('MC_REQ_TEXT_PAYLOAD_TOO_LARGE').requestId);
+
+    // Two requests may come with the same id: the list of running requests keeps them apart
+    const slow = Promise.all([1, 2].map(() => send(port, { path: '/slow', headers: { 'x-request-id': 'twice' } })));
+    while (master.timeout.getStats().activeRequests < 2) await new Promise((go) => setTimeout(go, 5));
+    assert.deepEqual(master.timeout.getStats().requests.map((request) => request.requestId), ['twice', 'twice']);
+    assert.deepEqual((await slow).map(({ status }) => status), [504, 504]);
+    assert.deepEqual([line('MC_REQUEST_TIMEOUT').requestId, told], ['twice', 'twice']);
+    assert.equal(master.timeout.getStats().activeRequests, 0);
 });
