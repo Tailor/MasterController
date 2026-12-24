@@ -25,6 +25,7 @@ MasterController is an MVC server framework for Node.js. It has a middleware pip
 
 | Version | What changed |
 |---|---|
+| **2.18.0** | **The log says which one.** Path, type, file name and the text of the error are in `details` of an entry. |
 | **2.17.0** | **The newest packages.** `glob` and `winston` are gone, `prom-client` is `@prometheus-io/client` now. |
 | **2.16.1** | **Repair.** An answer that comes before the end of the body reaches the client through the rewrites of Next.js too. |
 | **2.16.0** | **Repairs.** An answer that comes before the end of the body, such as a `413`, reaches the client also when the connection ends with it. The log of the framework has the id of the request and the `errorId` of the answer. A configuration file that is missing for a moment keeps its values. **Read [what an app may have to change](CHANGELOG.md#2160--answers-arrive).** |

@@ -1,6 +1,6 @@
 {
   "name": "mastercontroller",
-  "version": "2.17.0",
+  "version": "2.18.0",
   "description": "MVC web framework for Node.js: routing, controllers, middleware pipeline, dependency injection, sign-in, sessions, validation, caching, OpenAPI and background jobs",
   "type": "module",
   "exports": {

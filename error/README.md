@@ -140,7 +140,19 @@ logger.warn({
 });
 ```
 
-There are `debug`, `info`, `warn`, `error` and `fatal`. Of the object, only `code`, `message`, `component`, `file`, `line`, `route`, `requestId`, `errorId`, `context`, `stack` and `originalError` (its stack) are used; other fields are dropped.
+There are `debug`, `info`, `warn`, `error` and `fatal`. Of the object, `code`, `message`, `component`, `file`, `line`, `route`, `requestId`, `errorId`, `context`, `stack` and `originalError` (its stack) are used.
+
+These fields are collected in `details` of the entry, when they are a text, a number, `true` or `false`, or an `Error` (its message):
+
+| | |
+|---|---|
+| What went wrong | `error`, `reason`, `detail`, `severity`, `status`, `statusCode` |
+| Where | `path`, `requestPath`, `requestedPath`, `resolvedPath`, `url`, `method`, `host`, `filePath`, `folder`, `routePattern`, `pattern`, `controller`, `action`, `namespace`, `filterType`, `service`, `event`, `eventName`, `socketId`, `scheme`, `key`, `prefix`, `hash`, `metric`, `etag` |
+| How long, how big, how many | `duration`, `elapsed`, `timeout`, `timeoutMs`, `maxTime`, `globalTimeout`, `ttl`, `interval`, `blockDuration`, `blockedUntil`, `contentType`, `filename`, `size`, `maxSize`, `totalSize`, `maxBytes`, `receivedBytes`, `length`, `inputLength`, `truncated`, `count`, `points`, `activeRequests`, `clearedRequests`, `clearedHandlers`, `enabled`, `heapUsed`, `heapTotal`, `memoryUsagePercent`, `threshold`, `growth`, `oldAvg`, `newAvg` |
+| What to do | `suggestion`, `recommendation`, `removal` |
+
+`path`, `requestPath`, `requestedPath` and `url` lose their query, because a token can be in it. A text is cut after 500 characters. Every other field is dropped, on purpose: the id of a session, an IP address or a password that somebody passes does not get into the log.
+The console shows `details`, but not `context`.
 
 Entries go to the console and as one JSON object per line to a file:
 
@@ -159,7 +171,7 @@ Entries go to the console and as one JSON object per line to a file:
 
 The environment variables are read when the module is loaded: set them before the app starts, not in its code.
 
-**The same error is written once within 5 seconds.** That keeps a flood out of the log. Errors are the same when code, text and place are. Of one code at most 20 different errors are written in that time. How many were left out is written with the next
+**The same error is written once within 5 seconds.** That keeps a flood out of the log. Errors are the same when code, text, `path` and place are. Of one code at most 20 different errors are written in that time. How many were left out is written with the next
 error of that code. To see every error (each may then appear twice):
 
 ```javascript
