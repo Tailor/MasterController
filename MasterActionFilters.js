@@ -1,6 +1,7 @@
 // version 2.0 - FIXED: Instance-level filters, async support, multiple filters
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { logger } from './error/MasterErrorLogger.js';
+import { isPlainData, sendReturned } from './MasterJson.js';
 
 // The filter that is running, so that next() knows whose turn it ends.
 const currentTurn = new AsyncLocalStorage();
@@ -307,7 +308,8 @@ class MasterActionFilters {
 	 *
 	 * A filter lets the request through with next(). Until it does, neither the
 	 * next filter nor the action starts: a filter that answers (redirectTo,
-	 * returnError, …) or never calls next() ends the request there.
+	 * returnError, …) or never calls next() ends the request there. An object or a list
+	 * that a filter returns without next() is its answer, as with an action.
 	 * @private
 	 * @async
 	 * @param {Object} obj - Controller instance
@@ -353,7 +355,7 @@ class MasterActionFilters {
 			}
 			try {
 				// FIXED: Add timeout protection (5 seconds default)
-				await currentTurn.run(turn, () => this._executeWithTimeout(
+				const returned = await currentTurn.run(turn, () => this._executeWithTimeout(
 					filter.callBack,
 					filter.that,
 					[request],
@@ -371,6 +373,7 @@ class MasterActionFilters {
 					filterType: 'before'
 				});
 
+				if (!turn.over && isPlainData(returned)) sendReturned(request.response, returned);
 				if (!turn.over && !(await this._waitForNext(turn, passed))) return;
 			} catch (error) {
 				turn.over = true; // a next() that comes after the failure starts nothing

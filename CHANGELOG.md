@@ -1,5 +1,16 @@
 # MasterController Changelog
 
+## 2.20.0 — what an action or a filter returns
+
+**Upgrade.** `npm install mastercontroller@^2.20.0`. Most apps have nothing to change.
+
+- **A refusal that a `beforeAction` filter returns is sent.** A filter that ended with `return { error: 'not found', status: 404 }`, or with a `returnJson()` of the app's own that gives its value back,
+  left the request without an answer: the browser waited until it gave up. An object or a list that a filter returns without calling `next()` is its answer now, as it is with an action, and the action does not run.
+  Anything else that a filter returns (a number, `true`, a timer) is still no answer.
+- **A returned value is sent with the status that the app set.** `this.response.statusCode = 201; return { id };` answered `200`. The status is the one set on the response, then a number from 400 to 599 in the
+  field `status` of the value, then `200`.
+- **`204` and `304` are sent without a body**, also when the action returned one.
+
 ## 2.19.0 — every fault that we know of, in one version
 
 **Upgrade.** `npm install mastercontroller@^2.19.0`. Most apps have nothing to change. There are about 160 repairs, each with a test that fails on 2.18.0. The security ones are a good reason not to wait.
