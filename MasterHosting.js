@@ -15,9 +15,13 @@
  */
 import { logger } from './error/MasterErrorLogger.js';
 
+const MAX_TIMER_MS = 2 ** 31 - 1;   // about 24.8 days; setTimeout() runs at once when it is given more
+
 const sleep = (ms, signal) => new Promise((resolve) => {
     if (signal && signal.aborted) return resolve();
-    const t = setTimeout(done, ms);
+    let t;
+    const wait = (left) => { t = setTimeout(left > MAX_TIMER_MS ? () => wait(left - MAX_TIMER_MS) : done, Math.min(left, MAX_TIMER_MS)); };
+    wait(ms);
     function done() { if (signal) signal.removeEventListener('abort', done); clearTimeout(t); resolve(); }
     if (signal) signal.addEventListener('abort', done, { once: true });
 });

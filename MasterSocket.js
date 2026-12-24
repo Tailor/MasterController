@@ -228,7 +228,7 @@ class MasterSocket{
      * Build default Socket.IO options with CORS configuration
      *
      * Loads CORS settings from config/initializers/cors.json if available.
-     * Falls back to sensible defaults for development.
+     * Without that file no other origin is allowed.
      *
      * @private
      * @returns {Object} Socket.IO options object
@@ -237,7 +237,7 @@ class MasterSocket{
      *
      * @example
      * const opts = this._buildDefaultIoOptions();
-     * // Returns: { cors: { origin: true, credentials: true, methods: ['GET', 'POST'] }, transports: ['websocket', 'polling'] }
+     * // Without cors.json: { cors: { origin: false, credentials: false, methods: ['GET', 'POST'] }, transports: ['websocket', 'polling'] }
      */
     _buildDefaultIoOptions(){
         const corsCfg = this._loadCorsConfig();
@@ -505,7 +505,8 @@ class MasterSocket{
                     throw new Error(`Action '${data[0]}' is not a declared method of socket controller ${controller}`);
                 }
 
-                bs[data[0]](data[1], socket, io);
+                // Awaited, so that the error of an async action ends below and not the process
+                await bs[data[0]](data[1], socket, io);
             }
             catch(ex){
                 logger.error({
@@ -598,8 +599,8 @@ function mergeDeep(target, source) {
  * It loads CORS and methods from config/initializers/cors.json automatically. During init, it reads this._master.root/config/initializers/cors.json and builds the Socket.IO options from:
 origin, credentials, methods, allowedHeaders (if present)
 transports defaults to ['websocket', 'polling']
-If cors.json is missing or a field isn’t present, it falls back to:
-cors: { origin: true, credentials: true, methods: ['GET','POST'] }
+If cors.json is missing, no other origin is allowed:
+cors: { origin: false, credentials: false, methods: ['GET','POST'] }
 transports: ['websocket','polling']
 You can still override anything explicitly:
 this._master.socket.init(this._master.server, { cors: { origin: ['https://foo.com'], methods: ['GET','POST','PUT'] }, transports: ['websocket'] })

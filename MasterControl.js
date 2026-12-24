@@ -15,7 +15,7 @@ import { dirname } from 'node:path';
 import MasterAction from './MasterAction.js';
 import MasterActionFilters from './MasterActionFilters.js';
 import SecurityEnforcement from './security/SecurityEnforcement.js';
-import { MasterPipeline } from './MasterPipeline.js';
+import { MasterPipeline, breakOffAnswer } from './MasterPipeline.js';
 import { MasterTimeout } from './MasterTimeout.js';
 import { MasterRouter } from './MasterRouter.js';
 import { MasterRequest, RequestError, parseRequestUrl, closeAfterBody, endAfterBody } from './MasterRequest.js';
@@ -273,6 +273,7 @@ class MasterControl {
 
     #loadTransientListClasses(name, params){
         Object.defineProperty(this.requestList, name, {
+            configurable: true,   // a second addTransient() replaces the first, as with the other kinds
             get: function() { 
               return  new params();
             }
@@ -648,7 +649,9 @@ class MasterControl {
         Object.defineProperty(scope, 'dispose', {
             enumerable: false, configurable: true,
             value: async function(){
-                for (const inst of built) {
+                // The last one first: a service may still use in its close() what it was built on
+                while (built.size > 0) {
+                    const inst = [...built].pop();
                     built.delete(inst);   // taken out first: no second dispose() closes it again
                     try {
                         if (inst && typeof inst.close === 'function') await inst.close();
@@ -893,7 +896,7 @@ class MasterControl {
      */
     enableHSTS(options = {}) {
         this._hstsEnabled = true;
-        this._hstsMaxAge = options.maxAge || 31536000; // 1 year default (matches industry standard)
+        this._hstsMaxAge = options.maxAge ?? 31536000; // 1 year default (matches industry standard)
         this._hstsIncludeSubDomains = options.includeSubDomains !== false; // true by default
         this._hstsPreload = options.preload === true; // false by default
 
@@ -1149,10 +1152,12 @@ class MasterControl {
         // that isn't a plain hostname so misconfiguration can't produce
         // surprising matches).
         const hostnameRe = /^[A-Za-z0-9.-]+$/;
+        const allowed = new Set();   // host names are the same in capital and small letters
         for (const h of allowedHosts) {
             if (typeof h !== 'string' || !hostnameRe.test(h)) {
                 throw new Error(`startHttpToHttpsRedirect: invalid hostname in allowedHosts: ${h}`);
             }
+            allowed.add(h.toLowerCase());
         }
 
         return http.createServer(function (req, res) {
@@ -1168,9 +1173,9 @@ class MasterControl {
                     return;
                 }
                 const colonIdx = rawHost.indexOf(':');
-                const hostname = colonIdx >= 0 ? rawHost.slice(0, colonIdx) : rawHost;
+                const hostname = (colonIdx >= 0 ? rawHost.slice(0, colonIdx) : rawHost).toLowerCase();
 
-                if (!allowedHosts.includes(hostname)) {
+                if (!allowed.has(hostname)) {
                     logger.warn({
                         code: 'MC_SECURITY_INVALID_HOST',
                         message: 'HTTP redirect blocked: host not in allow-list',
@@ -1185,7 +1190,8 @@ class MasterControl {
 
                 // Build the redirect from the VALIDATED hostname, NOT the raw
                 // Host header. Drops attacker-controlled port and userinfo.
-                const location = 'https://' + hostname + req.url;
+                // The target may be a whole address (`GET http://host/path`): only its path counts.
+                const location = 'https://' + hostname + '/' + parseRequestUrl(req.url).path.replace(/^\//, '');
                 // v2.1.0: 308 is method+body preserving. 301 silently rewrote
                 // POST/PUT/DELETE into GET and dropped the body, breaking any
                 // API client that hit HTTP by mistake (webhooks, mobile cold
@@ -1229,10 +1235,9 @@ class MasterControl {
                             // watch domain certs for reload
                             this._watchTlsFilesAndReload(tlsCfg.sni[domain], function(){
                                 try{
-                                    const updated = tls.createSecureContext(
-                                        this._buildSecureContextFromPaths(tlsCfg.sni[domain])
-                                    );
-                                    sniMap[domain] = updated;
+                                    const updatedCreds = this._buildSecureContextFromPaths(tlsCfg.sni[domain]);
+                                    // Files that are just being replaced (logged): the certificate so far stays
+                                    if(updatedCreds){ sniMap[domain] = tls.createSecureContext(updatedCreds); }
                                 }catch(e){
                                     console.error('Failed to reload TLS context for domain', domain, e);
                                 }
@@ -1263,7 +1268,7 @@ class MasterControl {
             // for domains that later opt-in). Previously two entry points
             // disagreed (1yr vs 180d), so which path enabled HSTS silently
             // changed the browser cache duration.
-            this._hstsMaxAge = tlsCfg.hstsMaxAge || 31536000;
+            this._hstsMaxAge = tlsCfg.hstsMaxAge ?? 31536000;
             if (typeof tlsCfg.hstsIncludeSubDomains === 'boolean') {
                 this._hstsIncludeSubDomains = tlsCfg.hstsIncludeSubDomains;
             }
@@ -1276,9 +1281,11 @@ class MasterControl {
                 this._watchTlsFilesAndReload(tlsCfg.default, function(){
                     try{
                         const updatedCreds = this._buildSecureContextFromPaths(tlsCfg.default);
+                        if(!updatedCreds){ return; }
                         defaultContext = tls.createSecureContext(updatedCreds);
-                        // keep key/cert on options for non-SNI connections
+                        // A client that names no server gets the context of the server itself
                         Object.assign(options, updatedCreds);
+                        if(this.server && typeof this.server.setSecureContext === 'function'){ this.server.setSecureContext(options); }
                     }catch(e){
                         console.error('Failed to reload default TLS context', e);
                     }
@@ -1346,6 +1353,30 @@ class MasterControl {
     _registerCoreMiddleware(){
         const $that = this;
 
+        // 0. HSTS Header (per-request TLS check, honors trusted proxies). First, so that
+        // the files of public/ and refused requests carry it too.
+        //
+        // v2.1.0: previously gated on `serverProtocol === 'https'`, which is
+        // the framework's own listener protocol — set at server start and
+        // never changed. Standard production topology is nginx / ELB / CDN
+        // terminating TLS and forwarding plain HTTP to the app, so
+        // serverProtocol was always 'http' → HSTS never emitted. Now uses
+        // the per-request `isRequestSecure` helper, which is honest about
+        // `X-Forwarded-Proto: https` from trustedProxies.
+        $that.pipeline.use(async (ctx, next) => {
+            if ($that._hstsEnabled && $that.isRequestSecure(ctx.request)) {
+                let hstsValue = `max-age=${$that._hstsMaxAge}`;
+                if ($that._hstsIncludeSubDomains) {
+                    hstsValue += '; includeSubDomains';
+                }
+                if ($that._hstsPreload) {
+                    hstsValue += '; preload';
+                }
+                ctx.response.setHeader('Strict-Transport-Security', hstsValue);
+            }
+            if (typeof next === 'function') await next();
+        });
+
         // 1. Static File Serving — ASP.NET / Rails / Express model
         //
         // SECURITY POSTURE:
@@ -1383,7 +1414,10 @@ class MasterControl {
             // No static root configured → never serve static, always route.
             if (!resolvedStaticRoot) return next();
 
-            const requestedPath = ctx.request.url.split('?')[0].split('#')[0];
+            // A file is there to be read. A POST to the address of a file is for the router.
+            if (ctx.type !== 'get' && ctx.type !== 'head') return next();
+
+            const requestedPath = ctx.requrl.pathname;
 
             // SECURITY: Decode URL before path operations so %2e%2e variants are
             // checked, not just literal "..". Malformed encoding → fall through.
@@ -1490,6 +1524,19 @@ class MasterControl {
                 return next();
             }
 
+            // A folder on the way may be a link as well: `public/files -> /srv/data`.
+            const folder = stats.isDirectory() ? resolvedPath : path.dirname(resolvedPath);
+            const relativeFolder = path.relative(resolvedStaticRoot, folder);
+            if (relativeFolder && fs.realpathSync(folder) !== path.join(fs.realpathSync(resolvedStaticRoot), relativeFolder)) {
+                logger.warn({
+                    code: 'MC_SECURITY_SYMLINK_BLOCKED',
+                    message: 'Folder behind a symlink blocked from static serving',
+                    resolvedPath: resolvedPath,
+                    ip: ctx.request.connection?.remoteAddress
+                });
+                return next();
+            }
+
             // Directory → index.html (also lstat-checked).
             let finalPath = resolvedPath;
             if (stats.isDirectory()) {
@@ -1505,6 +1552,18 @@ class MasterControl {
             } else if (!stats.isFile()) {
                 return next();
             }
+
+            // The file cannot be read after all: nothing that describes it may go with the 500
+            const answerUnreadable = () => {
+                if (ctx.response.headersSent) {
+                    ctx.response.destroy();   // the client has to see that the rest is missing
+                    return;
+                }
+                for (const name of ['Content-Length', 'ETag', 'Last-Modified', 'Cache-Control']) ctx.response.removeHeader(name);
+                ctx.response.statusCode = 500;
+                ctx.response.setHeader('Content-Type', 'text/plain');
+                ctx.response.end('Internal Server Error');
+            };
 
             try {
 
@@ -1575,17 +1634,11 @@ class MasterControl {
                                 error: err.message
                             });
 
-                            // Only send error if headers not sent
-                            if (!ctx.response.headersSent) {
-                                ctx.response.statusCode = 500;
-                                ctx.response.setHeader('Content-Type', 'text/plain');
-                                ctx.response.end('Internal Server Error');
-                            } else {
-                                // Connection already started, just close it
-                                ctx.response.end();
-                            }
+                            answerUnreadable();
                         });
 
+                        // pipe() does not close the file when the client leaves in the middle
+                        ctx.response.once('close', () => readStream.destroy());
                         // Pipe the file stream to the response
                         readStream.pipe(ctx.response);
 
@@ -1599,9 +1652,7 @@ class MasterControl {
                                     path: finalPath,
                                     error: err.message
                                 });
-                                ctx.response.statusCode = 500;
-                                ctx.response.setHeader('Content-Type', 'text/plain');
-                                ctx.response.end('Internal Server Error');
+                                answerUnreadable();
                             } else {
                                 ctx.response.end(data);
                             }
@@ -1617,11 +1668,7 @@ class MasterControl {
                     path: resolvedPath,
                     error: error.message
                 });
-                if (!ctx.response.headersSent) {
-                    ctx.response.statusCode = 500;
-                    ctx.response.setHeader('Content-Type', 'text/plain');
-                    ctx.response.end('Internal Server Error');
-                }
+                answerUnreadable();
                 return;
             }
             // Note: when a file IS served, we return early inside the try{} above
@@ -1692,29 +1739,6 @@ class MasterControl {
             if (typeof next === 'function') await hold(next());
         });
 
-        // 4. HSTS Header (per-request TLS check, honors trusted proxies)
-        //
-        // v2.1.0: previously gated on `serverProtocol === 'https'`, which is
-        // the framework's own listener protocol — set at server start and
-        // never changed. Standard production topology is nginx / ELB / CDN
-        // terminating TLS and forwarding plain HTTP to the app, so
-        // serverProtocol was always 'http' → HSTS never emitted. Now uses
-        // the per-request `isRequestSecure` helper, which is honest about
-        // `X-Forwarded-Proto: https` from trustedProxies.
-        $that.pipeline.use(async (ctx, next) => {
-            if ($that._hstsEnabled && $that.isRequestSecure(ctx.request)) {
-                let hstsValue = `max-age=${$that._hstsMaxAge}`;
-                if ($that._hstsIncludeSubDomains) {
-                    hstsValue += '; includeSubDomains';
-                }
-                if ($that._hstsPreload) {
-                    hstsValue += '; preload';
-                }
-                ctx.response.setHeader('Strict-Transport-Security', hstsValue);
-            }
-            if (typeof next === 'function') await next();
-        });
-
         // 5. Routing and Error Handler are registered in start() so that user
         // middleware (auth, logging, etc.) registered between setupServer() and
         // start() runs BEFORE the terminal routing middleware.
@@ -1757,6 +1781,8 @@ class MasterControl {
             if (!res.headersSent) {
                 res.statusCode = 500;
                 res.end('Internal Server Error');
+            } else {
+                breakOffAnswer(res);
             }
         }
 
@@ -1780,13 +1806,15 @@ class MasterControl {
         // from "after listen" (recoverable).
         let __isListening = false;
         let __portAttempts = 0;
-        server.once('listening', () => {
+        const nowListening = () => {
             __isListening = true;
             const addr = server.address();
             if (addr && typeof addr === 'object') {
-                $that.actualPort = addr.port;
+                this.actualPort = addr.port;
             }
-        });
+        };
+        // The app may have called listen() first: then there is no event to wait for
+        if (server.listening) nowListening(); else server.once('listening', nowListening);
         server.prependListener('error', (err) => {
             if (__isListening) {
                 // Post-listen runtime error — log and let the application decide.
@@ -1977,6 +2005,8 @@ class MasterControl {
                     error: title,
                     errorId: errorId
                 }));
+            } else {
+                breakOffAnswer(ctx.response);
             }
         });
 
