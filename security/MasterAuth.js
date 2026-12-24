@@ -20,7 +20,7 @@
  * No dependencies beyond node:crypto and the `cookie` package already used by sessions.
  */
 import crypto from 'node:crypto';
-import cookie from 'cookie';
+import { parseCookie, stringifySetCookie } from 'cookie';
 import { logger } from '../error/MasterErrorLogger.js';
 
 // ---------------------------------------------------------------------------
@@ -178,7 +178,7 @@ export const jwt = {
         if (!spec) throw new JwtError('alg_not_supported', `JWT: unsupported algorithm '${header.alg}'`);
         const resolvedKey = typeof key === 'function' ? key(header, payload) : key;
         const k = _keyFor(spec.kind, resolvedKey, false);
-        let valid = false;
+        let valid;
         try {
             if (spec.kind === 'hmac') {
                 const expected = crypto.createHmac(spec.hash, k).update(signingInput).digest();
@@ -435,7 +435,7 @@ export class AuthenticationService {
     _readCookie(req, name) {
         const header = req && req.headers && req.headers.cookie;
         if (!header) return null;
-        try { const parsed = cookie.parse(header); return parsed[name] || null; } catch (_) { return null; }
+        try { const parsed = parseCookie(header); return parsed[name] || null; } catch (_) { return null; }
     }
 
     _cookieSecrets(scheme) { return [].concat(scheme.secret); }
@@ -474,7 +474,8 @@ export class AuthenticationService {
         const ttl = maxAgeMs || scheme.maxAgeMs;
         const data = { c: principal.claims, iat: Date.now(), exp: Date.now() + ttl };
         const value = this._sealCookie(scheme, data);
-        const serialized = cookie.serialize(scheme.cookieName, value, {
+        const serialized = stringifySetCookie({
+            name: scheme.cookieName, value,
             httpOnly: scheme.httpOnly, secure: this._isSecure(scheme, requestObject), sameSite: scheme.sameSite,
             path: scheme.path, domain: scheme.domain, maxAge: Math.floor(ttl / 1000),
         });
@@ -512,7 +513,7 @@ export class AuthenticationService {
         const scheme = this.scheme(schemeName || this.defaultScheme);
         requestObject.user = ClaimsPrincipal.anonymous();
         if (scheme.type === 'cookie') {
-            this._appendSetCookie(requestObject.response, cookie.serialize(scheme.cookieName, '', { httpOnly: scheme.httpOnly, secure: this._isSecure(scheme, requestObject), sameSite: scheme.sameSite, path: scheme.path, domain: scheme.domain, maxAge: 0, expires: new Date(0) }));
+            this._appendSetCookie(requestObject.response, stringifySetCookie({ name: scheme.cookieName, value: '', httpOnly: scheme.httpOnly, secure: this._isSecure(scheme, requestObject), sameSite: scheme.sameSite, path: scheme.path, domain: scheme.domain, maxAge: 0, expires: new Date(0) }));
             return true;
         }
         if (typeof scheme.signOut === 'function') { await scheme.signOut(requestObject); return true; }

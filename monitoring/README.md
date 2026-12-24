@@ -20,7 +20,7 @@ How to see from outside whether an app works, how fast it answers and how much m
 | You want | Use |
 |---|---|
 | Probes of Kubernetes, Docker or a load balancer | `master.useHealthChecks()`, see [Health endpoints](../docs/VERSIONING_LOCALIZATION_HEALTH.md#health-endpoints-addhealthchecks--maphealthchecks) |
-| Numbers over time, alerts | [`prom-client` with a few lines of your own](#prometheus-metrics) |
+| Numbers over time, alerts | [`@prometheus-io/client` with a few lines of your own](#prometheus-metrics) |
 | One line for each request, with status and duration | Built in, see [LOGGING.md](../docs/LOGGING.md) |
 | Errors | [error/README.md](../error/README.md) |
 | The time of one piece of code | [Profiler](#profiler) |
@@ -70,10 +70,10 @@ your app is reported as failed.
 
 ## Prometheus metrics
 
-`npm install prom-client`, then:
+`npm install @prometheus-io/client`, then:
 
 ```javascript
-import client from 'prom-client';
+import client from '@prometheus-io/client';
 import master from 'mastercontroller';
 
 client.collectDefaultMetrics();                  // memory, CPU, event loop, garbage collection
@@ -119,19 +119,19 @@ The configuration of Prometheus and some alerts are in [DEPLOYMENT.md](../DEPLOY
 
 ### PrometheusExporter.js
 
-This module of the package does the same with one line, also without `prom-client`:
+This module of the package does the same with one line, also without `@prometheus-io/client`:
 
 ```javascript
 import { PrometheusExporter } from 'mastercontroller/monitoring/PrometheusExporter.js';
 
 const exporter = new PrometheusExporter({ authorize: (ctx) => ctx.request.headers.authorization === `Bearer ${process.env.METRICS_KEY}` });
-await exporter.init();                           // uses prom-client if it is installed
+await exporter.init();                           // uses @prometheus-io/client if it is installed
 master.pipeline.use(exporter.middleware());      // serves /_metrics
 ```
 
 It counts a request when its answer has been sent, with the status and the time of the answer. A client that left before there was an answer counts as `499`. Add it as the first middleware, or it does not see what an earlier one answers.
 
-Counters and gauges of your own, with or without `prom-client`:
+Counters and gauges of your own, with or without `@prometheus-io/client`:
 
 ```javascript
 exporter.registerMetric('orders_total', 'counter', 'Orders', 0);        // name, type, help, first value
@@ -140,9 +140,9 @@ exporter.registerMetric('queue_length', 'gauge', 'Jobs that wait', 0);
 exporter.updateMetric('queue_length', 12);
 ```
 
-They are written with the `prefix`: `mastercontroller_orders_total{payment="card"} 1`. Once a metric has a value with labels, the one without is not written. For a histogram use `prom-client` as above.
+They are written with the `prefix`: `mastercontroller_orders_total{payment="card"} 1`. Once a metric has a value with labels, the one without is not written. For a histogram use `@prometheus-io/client` as above.
 
-Options: `endpoint` (`'/_metrics'`), `prefix` (`'mastercontroller_'`; without `prom-client` the names that begin with `process_` do not have it), `collectDefaultMetrics` (`true`), `metricsMax` (5000 combinations), `authorize` (as in [Health checks](#health-checks)).
+Options: `endpoint` (`'/_metrics'`), `prefix` (`'mastercontroller_'`; without `@prometheus-io/client` the names that begin with `process_` do not have it), `collectDefaultMetrics` (`true`), `metricsMax` (5000 combinations), `authorize` (as in [Health checks](#health-checks)).
 
 ## Memory monitor
 
@@ -238,7 +238,7 @@ They count only for the ready objects of the modules, not for objects that you c
 | `MC_PERF_SLOW_REQUEST`, `MC_PERF_VERY_SLOW_COMPONENT` | [Profiler](#profiler) |
 | `MC_HEALTH_MEMORY_HIGH` | The reserved memory is 90 % full, see [Health checks](#health-checks) |
 | `MC_HEALTH_UNAUTHENTICATED`, `MC_METRICS_UNAUTHENTICATED` | The address is open to everybody: set `authorize` |
-| `MC_PROMETHEUS_SIMPLE_MODE` | `prom-client` is not installed |
+| `MC_PROMETHEUS_SIMPLE_MODE` | `@prometheus-io/client` is not installed |
 
 ## Troubleshooting
 

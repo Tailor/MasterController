@@ -145,9 +145,9 @@ export default class ItemsController { constructor(r) { this.r = r; } index() { 
     a = await j('/cached?q=1&other=9'); assert.equal(a.oc, 'HIT', 'unlisted query key does not vary');
     a = await j('/cached', {}, 'POST'); assert.equal(a.oc, null); assert.equal(a.body.hits, 3, 'POST never cached');
     a = await j('/cached?q=1', { authorization: 'Bearer x' }); assert.equal(a.oc, null); assert.equal(a.body.hits, 4, 'authenticated bypasses the cache');
-    a = await j('/named'); a = await j('/named'); assert.equal(a.oc, 'HIT', 'named policy');
-    a = await j('/ctrl'); a = await j('/ctrl'); assert.equal(a.oc, 'HIT'); assert.equal(a.body.n, 1, 'controller static outputCache');
-    a = await j('/items'); a = await j('/items'); assert.equal(a.oc, 'HIT', 'resources({ outputCache })');
+    await j('/named'); a = await j('/named'); assert.equal(a.oc, 'HIT', 'named policy');
+    await j('/ctrl'); a = await j('/ctrl'); assert.equal(a.oc, 'HIT'); assert.equal(a.body.n, 1, 'controller static outputCache');
+    await j('/items'); a = await j('/items'); assert.equal(a.oc, 'HIT', 'resources({ outputCache })');
     assert.ok(await master.outputCache.evictByTag('items') >= 1);
     a = await j('/cached?q=1'); assert.equal(a.oc, 'MISS', 'evicted by tag'); assert.equal(a.body.hits, 6, 'action ran again (named() shares the counter: 5th hit)');
     a = await j('/items'); assert.equal(a.oc, 'MISS');

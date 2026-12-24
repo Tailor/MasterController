@@ -85,7 +85,7 @@ class MasterTemp{
             }
         } catch (e) {
             if (e.message.includes('circular')) {
-                throw new Error('Value contains circular references and cannot be stored');
+                throw new Error('Value contains circular references and cannot be stored', { cause: e });
             }
             throw e;
         }

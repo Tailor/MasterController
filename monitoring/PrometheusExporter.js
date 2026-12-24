@@ -15,8 +15,8 @@
  * Metrics endpoint: GET /_metrics
  * Returns: Prometheus text format metrics
  *
- * Optional: Install prom-client for advanced features
- *   npm install prom-client --save-optional
+ * Optional: Install @prometheus-io/client for advanced features
+ *   npm install @prometheus-io/client --save-optional
  */
 
 import os from 'node:os';
@@ -80,34 +80,39 @@ class PrometheusExporter {
     // Custom metrics storage
     this.customMetrics = new Map();
 
-    // prom-client is loaded asynchronously via init() since ESM imports are async.
+    // @prometheus-io/client is loaded asynchronously via init() since ESM imports are async.
     // Constructor stays synchronous; the promClient is null until init() completes.
     this.promClient = null;
   }
 
   /**
-   * Asynchronously load the optional prom-client peer dependency.
+   * Asynchronously load the optional @prometheus-io/client peer dependency.
    * Call this after construction if you need advanced metrics.
-   * @returns {Promise<boolean>} true if prom-client was loaded
+   * @returns {Promise<boolean>} true if @prometheus-io/client was loaded
    */
   async init() {
     if (this.promClient) return true;
-    try {
-      const mod = await import('prom-client');
-      this.promClient = mod.default ?? mod;
-      this._setupPromClient();
-      return true;
-    } catch (e) {
-      logger.info({
-        code: 'MC_PROMETHEUS_SIMPLE_MODE',
-        message: 'Running Prometheus exporter in simple mode (install prom-client for advanced features)'
-      });
-      return false;
+    // @prometheus-io/client is @prometheus-io/client under its new name; the old one is deprecated and still works here.
+    for (const name of ['@prometheus-io/client', 'prom-client']) {
+      try {
+        const mod = await import(name);
+        this.promClient = mod.default ?? mod;
+        this._setupPromClient();
+        return true;
+      } catch (e) {
+        this.promClient = null;
+        if (e.code !== 'ERR_MODULE_NOT_FOUND') logger.warn({ code: 'MC_PROMETHEUS_CLIENT_FAILED', message: `${name} could not be used`, error: e.message });
+      }
     }
+    logger.info({
+      code: 'MC_PROMETHEUS_SIMPLE_MODE',
+      message: 'Running Prometheus exporter in simple mode (install @prometheus-io/client for advanced features)'
+    });
+    return false;
   }
 
   /**
-   * Setup prom-client if available
+   * Setup @prometheus-io/client if available
    */
   _setupPromClient() {
     const { Registry, Counter, Histogram, Gauge } = this.promClient;
@@ -177,7 +182,7 @@ class PrometheusExporter {
       if (requestPath === self.options.endpoint) {
         // v2.1.1: authorize gate
         if (self.options.authorize) {
-          let allowed = false;
+          let allowed;
           try { allowed = !!self.options.authorize(ctx); } catch (_) { allowed = false; }
           if (!allowed) {
             ctx.response.statusCode = 403;
@@ -234,7 +239,7 @@ class PrometheusExporter {
     const normalizedPath = this._normalizePath(path);
 
     if (this.promClient) {
-      // Use prom-client
+      // Use @prometheus-io/client
       this.httpRequestCounter.inc({ method, path: normalizedPath, status });
       this.httpDurationHistogram.observe({ method, path: normalizedPath, status }, duration);
 
@@ -310,7 +315,7 @@ class PrometheusExporter {
       let metricsText;
 
       if (this.promClient) {
-        // Use prom-client to generate metrics
+        // Use @prometheus-io/client to generate metrics
         metricsText = `${await this.register.metrics()}\n${this._generateCustomMetrics()}`;
       } else {
         // Simple implementation
@@ -338,7 +343,7 @@ class PrometheusExporter {
   }
 
   /**
-   * Generate simple metrics text (when prom-client not available)
+   * Generate simple metrics text (when @prometheus-io/client not available)
    */
   _generateSimpleMetrics() {
     const lines = [];
@@ -347,7 +352,7 @@ class PrometheusExporter {
 
     // Add header
     lines.push('# MasterController Metrics (Simple Mode)');
-    lines.push('# Install prom-client for advanced metrics');
+    lines.push('# Install @prometheus-io/client for advanced metrics');
     lines.push('');
 
     // Process uptime
@@ -423,7 +428,7 @@ class PrometheusExporter {
   }
 
   /**
-   * The text of the metrics of the app. They are not part of the prom-client registry.
+   * The text of the metrics of the app. They are not part of the @prometheus-io/client registry.
    */
   _generateCustomMetrics() {
     const lines = [];

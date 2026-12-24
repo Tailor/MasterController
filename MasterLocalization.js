@@ -79,7 +79,7 @@ export class LocalizationService {
         for (const f of fs.readdirSync(abs)) {
             if (!f.endsWith('.json')) continue;
             try { this.addResources(path.basename(f, '.json'), JSON.parse(fs.readFileSync(path.join(abs, f), 'utf8'))); }
-            catch (err) { throw new Error(`localization: cannot load ${path.join(abs, f)}: ${err.message}`); }
+            catch (err) { throw new Error(`localization: cannot load ${path.join(abs, f)}: ${err.message}`, { cause: err }); }
         }
         return this;
     }

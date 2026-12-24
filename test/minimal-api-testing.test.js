@@ -46,7 +46,7 @@ test('minimal APIs + groups + named routes + test client (cookie jar, bearer, js
     r = await client.get('/me'); assert.equal(r.status, 401); assert.equal(r.header('content-type'), 'application/problem+json');
     r = await client.get('/api/v1/whoami'); assert.equal(r.status, 401, 'group default authorize');
     r = await client.get('/api/v1/open'); assert.equal(r.status, 200, 'group override allowAnonymous');
-    r = await client.get('/cached'); r = await client.get('/cached'); assert.equal(r.header('x-output-cache'), 'HIT', 'minimal API outputCache option'); assert.equal(r.json().n, 1);
+    await client.get('/cached'); r = await client.get('/cached'); assert.equal(r.header('x-output-cache'), 'HIT', 'minimal API outputCache option'); assert.equal(r.json().n, 1);
 
     // cookie sign-in through the jar
     r = await client.post('/login'); assert.equal(r.status, 200); assert.ok(client.cookies.mc_auth, 'cookie captured into the jar');
