@@ -47,7 +47,7 @@ const DETAILS = new Set([
   'duration', 'elapsed', 'timeout', 'timeoutMs', 'maxTime', 'globalTimeout', 'ttl', 'interval', 'blockDuration', 'blockedUntil',
   'contentType', 'filename', 'size', 'maxSize', 'totalSize', 'maxBytes', 'receivedBytes', 'length', 'inputLength', 'truncated',
   'count', 'points', 'activeRequests', 'clearedRequests', 'clearedHandlers', 'enabled',
-  'heapUsed', 'heapTotal', 'memoryUsagePercent', 'threshold', 'growth', 'oldAvg', 'newAvg',
+  'heapUsed', 'heapTotal', 'heapLimit', 'memoryUsagePercent', 'threshold', 'growth', 'oldAvg', 'newAvg',
   // what to do
   'suggestion', 'recommendation', 'removal'
 ]);

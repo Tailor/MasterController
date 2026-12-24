@@ -781,6 +781,18 @@ const HEADERS_OF_THE_CONTENT = [
 ];
 
 /**
+ * An error came after the headers were sent. The status cannot tell it any more, and nobody would end the
+ * answer: close the connection, so that the client sees a broken answer and does not wait for the rest.
+ * A stream that is piped into the answer goes on, because it ends the answer itself.
+ */
+function breakOffAnswer(response) {
+  if (!response || !response.headersSent || response.writableEnded || typeof response.destroy !== 'function') return;
+  if (response.listenerCount('unpipe') > 0) return;
+  // What was written goes out first: a browser that has nothing at all may send the request again
+  setImmediate(() => { if (!response.writableEnded) response.destroy(); });
+}
+
+/**
  * Forget the answer that was prepared but not sent, before an error is sent in its place:
  * with its Content-Length the client waits for ever, with its Cache-Control the error stays in caches.
  */
@@ -798,7 +810,9 @@ function forgetPreparedAnswer(response) {
  * Send error response to client
  */
 function sendErrorResponse(response, error, requestPath, request = null) {
-  if (!response || response.headersSent) {
+  if (!response) return;
+  if (response.headersSent) {
+    breakOffAnswer(response);
     return;
   }
   forgetPreparedAnswer(response);
@@ -858,4 +872,5 @@ export { BACKEND_ERROR_CODES,
   handleTemplateError,
   handleFileReadError,
   forgetPreparedAnswer,
+  breakOffAnswer,
   sendErrorResponse };

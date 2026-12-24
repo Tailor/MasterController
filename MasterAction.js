@@ -159,7 +159,8 @@ class MasterAction{
 				return;
 			}
 
-			const json = stringifyResponse(data);
+			// There is no JSON of undefined: null is what stands for it in a list
+			const json = stringifyResponse(data) ?? 'null';
 
 			// Check response size
 			const byteSize = Buffer.byteLength(json, 'utf8');

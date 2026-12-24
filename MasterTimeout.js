@@ -17,6 +17,7 @@ import { logger } from './error/MasterErrorLogger.js';
 import { forgetPreparedAnswer } from './error/MasterBackendErrorHandler.js';
 import { toError } from './error/MasterErrorHandler.js';
 import { requestIdOf } from './MasterLogging.js';
+import { pathFits } from './MasterPipeline.js';
 
 // Configuration Constants
 const TIMEOUT_CONFIG = {
@@ -717,8 +718,7 @@ class MasterTimeout {
         }
 
         if (pattern instanceof RegExp) {
-            // Without the flags g and y: with them a RegExp remembers where it was. With i: see above.
-            return new RegExp(pattern.source, pattern.flags.replace(/[giy]/g, '') + 'i').test(path);
+            return pathFits(pattern, path);
         }
 
         return false;

@@ -15,6 +15,7 @@
  */
 
 import os from 'node:os';
+import v8 from 'node:v8';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,7 +42,6 @@ class HealthCheck {
     this.options = {
       endpoint: options.endpoint || '/_health',
       includeDetails: options.includeDetails !== false,
-      customChecks: options.customChecks || [],
       timeout: options.timeout || 5000, // 5 seconds
       // v2.1.1: opt-in to expose the framework version. Prior versions
       // leaked it unconditionally, letting anyone with `curl` pin the
@@ -224,8 +224,10 @@ class HealthCheck {
         }
       }
 
-      // Memory health check (fail if >90% memory used)
-      const memoryUsagePercent = (memory.heapUsed / memory.heapTotal) * 100;
+      // Memory health check (fail if >90% memory used). heapTotal is what V8 has taken so far, and it is
+      // nearly always almost full: V8 takes more when it needs it, up to heap_size_limit.
+      const heapLimit = v8.getHeapStatistics().heap_size_limit;
+      const memoryUsagePercent = (memory.heapUsed / heapLimit) * 100;
       const memoryHealthy = memoryUsagePercent < 90;
 
       if (!memoryHealthy) {
@@ -235,7 +237,7 @@ class HealthCheck {
           message: 'Memory usage critically high',
           memoryUsagePercent: memoryUsagePercent.toFixed(2),
           heapUsed: memory.heapUsed,
-          heapTotal: memory.heapTotal
+          heapLimit
         });
       }
 
@@ -258,6 +260,7 @@ class HealthCheck {
         response.memory = {
           heapUsed: memory.heapUsed,
           heapTotal: memory.heapTotal,
+          heapLimit,
           rss: memory.rss,
           external: memory.external,
           usagePercent: memoryUsagePercent.toFixed(2)

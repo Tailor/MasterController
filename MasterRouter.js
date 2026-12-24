@@ -10,13 +10,12 @@ import { addFrameworkMethods, isFrameworkMethod } from './MasterControllerMethod
 const tools = new toolClass();
 
 // Enhanced error handling
-import { handleRoutingError, handleControllerError, sendErrorResponse } from './error/MasterBackendErrorHandler.js';
+import { handleRoutingError, handleControllerError, sendErrorResponse, breakOffAnswer } from './error/MasterBackendErrorHandler.js';
 import { resolveControllerAuthorize } from './security/MasterAuth.js';
 import { resolveControllerSchemas, bindRequest, writeValidationProblem } from './security/MasterModelBinding.js';
 import { logger } from './error/MasterErrorLogger.js';
 import { stringifyResponse } from './MasterJson.js';
 import { performanceTracker, errorHandlerMiddleware } from './error/MasterErrorMiddleware.js';
-import { breakOffAnswer } from './MasterPipeline.js';
 
 // Security - Input validation and sanitization
 import fs from 'node:fs';
@@ -193,8 +192,9 @@ function validateRouteParamConstraints(path) {
                 // the router can try the next one; matched values are coerced.
                 const parsed = parseRouteParam(routeItem);
                 const paramName = parsed.name;
-                if (parsed.prefix && !requestPathList[i].startsWith(parsed.prefix)) {
-                    routePathList[i] = '\u0000';            // 'v:version' does not match '/2/items'
+                // 'v:version' does not match '/2/items', and an address without a value is another one: '/things//edit'
+                if (!requestPathList[i].startsWith(parsed.prefix) || requestPathList[i].length === parsed.prefix.length) {
+                    routePathList[i] = '\u0000';
                     continue;
                 }
                 const paramValue = sanitizeRouteParam(paramName, decodeSegment(requestItem.slice(parsed.prefix.length)));

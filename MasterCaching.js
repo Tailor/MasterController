@@ -27,6 +27,9 @@ function toBuffer(chunk, encoding) {
 // store -> Set of { key, tags, stale }. What was read before a change must not be stored after it.
 const loadsOf = new WeakMap();
 
+/** `ttlMs: 0` is an entry whose time is over, such as a token with no time left. Without a time it stays. */
+const isOver = (ttl) => ttl !== undefined && ttl !== null && !(ttl > 0);
+
 function beginLoad(store, key, tags) {
     const load = { key, tags: [].concat(tags || []), stale: false };
     if (!loadsOf.has(store)) loadsOf.set(store, new Set());
@@ -61,6 +64,7 @@ export class MemoryCacheStore {
     async set(key, value, { ttlMs, slidingMs, tags } = {}) {
         if (this._map.has(key)) this._drop(key);
         const ttl = slidingMs || ttlMs;
+        if (isOver(ttl)) return;
         const e = { value, expiresAt: ttl ? Date.now() + ttl : 0, slidingMs: slidingMs || 0, tags: [].concat(tags || []) };
         this._map.set(key, e);
         for (const t of e.tags) { if (!this._tags.has(t)) this._tags.set(t, new Set()); this._tags.get(t).add(key); }
@@ -88,6 +92,7 @@ export class RedisCacheStore {
     async get(key) { const raw = await this.client.get(this._k(key)); if (raw === null || raw === undefined) return undefined; try { return JSON.parse(raw); } catch (_) { return undefined; } }
     async set(key, value, { ttlMs, slidingMs, tags } = {}) {
         const ttl = slidingMs || ttlMs;
+        if (isOver(ttl)) { await this.remove(key); return; }
         const payload = JSON.stringify(value);
         if (ttl) await this.client.set(this._k(key), payload, 'PX', Math.max(1, Math.floor(ttl))); else await this.client.set(this._k(key), payload);
         for (const t of [].concat(tags || [])) await this._addToTag(this._k('tag:' + t), key, ttl ? Math.ceil(ttl / 1000) + 60 : 0);
@@ -199,6 +204,7 @@ export function compressionMiddleware({ threshold = 1024, level = 6, brotli = tr
                 || /no-transform/i.test(String(res.getHeader('cache-control') || '')) || !compressible(ct)
                 || (len !== undefined && Number(len) < threshold)) { skip = true; return; }
             res.removeHeader('content-length');
+            res.removeHeader('accept-ranges');   // parts are counted in the file as it is, not in what is sent here
             res.setHeader('Content-Encoding', enc);
             appendVary(res, 'Accept-Encoding');
             stream = enc === 'br'
@@ -210,6 +216,8 @@ export function compressionMiddleware({ threshold = 1024, level = 6, brotli = tr
             });
             stream.on('drain', () => { if (!closing) res.emit('drain'); });
             res.once('close', () => stream.destroy());
+            // As in Node.js: true from the end() of the action on, although the last bytes are still to come
+            Object.defineProperty(res, 'writableEnded', { configurable: true, get: () => closing || res.finished });
             stream.on('end', () => { if (!ended) { ended = true; origEnd(); } });
             stream.on('error', () => { if (!ended) { ended = true; try { origEnd(); } catch (_) { /* ignore */ } } });
         };

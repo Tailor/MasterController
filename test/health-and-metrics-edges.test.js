@@ -188,3 +188,14 @@ test('MasterCache: a component gets the page of its own properties', () => {
     assert.equal(cache.getCachedRender('account-card', { id: 'BB' }), null);
     assert.equal(cache.getCachedRender('account-card', { id: 'Aa' }), '<b>the card of Aa</b>');
 });
+
+test('HealthCheck: the memory is compared with what Node.js may take, not with what it has taken', async () => {
+    const { heapUsed, ...rest } = process.memoryUsage();
+    const { memoryUsage } = process;
+    process.memoryUsage = () => ({ ...rest, heapUsed, heapTotal: heapUsed + 1 });
+    try {
+        const { status, memory } = await new HealthCheck({ includeDetails: true, cacheTtl: 0 }).check();
+        assert.equal(status, 'healthy');
+        assert.ok(memory.heapLimit > heapUsed && Number(memory.usagePercent) < 90);
+    } finally { process.memoryUsage = memoryUsage; }
+});

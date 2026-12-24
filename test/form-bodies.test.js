@@ -78,3 +78,37 @@ test('a list of more than 20 values in a form is a list', async () => {
     // Keys that are not a list: the numbers of the articles
     assert.deepEqual(await list('qty[37]=2&qty[41]=1'), { qty: { 37: '2', 41: '1' } });
 });
+
+test('two fields of one name in a form with files are a list, as in a form without', async () => {
+    const answer = await upload(port, ['name="tag"', 'a'], ['name="tag"', 'b'], ['name="one"', 'x'], ['name="tag"', 'c'], ['name="__proto__"', 'y']);
+    assert.deepEqual(answer.fields, JSON.parse('{"tag":["a","b","c"],"one":"x","__proto__":"y"}'));
+    assert.deepEqual((await list('tag=a&tag=b&tag=c&one=x')), { tag: ['a', 'b', 'c'], one: 'x' });
+});
+
+test('a form with more fields than are read is refused, not cut', async (t) => {
+    const fields = (n) => Array.from({ length: n }, (_, i) => `f${i}=${i}`).join('&');
+    const post = (to, body) => send(to, { method: 'POST', path: '/list', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body });
+    assert.equal(Object.keys(JSON.parse((await post(port, fields(1000))).text)).length, 1000);
+    const refused = await post(port, fields(1001));
+    assert.equal(refused.status, 413);
+    assert.match(refused.text, /more than 1000 fields/);
+    // The limit is the one of the forms with files
+    const more = await open({ maxFields: 1500 });
+    t.after(() => more.client.close());
+    assert.equal(Object.keys(JSON.parse((await post(more.port, fields(1500))).text)).length, 1500);
+});
+
+test('an address may have more than 1000 values', async (t) => {
+    const { client: other, port: to } = await boot((master) => { master.map.get('/ids', (ctx) => ({ n: ctx.requrl.query.id.length })); });
+    t.after(() => other.close());
+    assert.equal((await send(to, { path: `/ids?${'id=1&'.repeat(1500)}` })).text, '{"n":1500}');
+});
+
+test('a JSON body that is no object and no list says so, and keeps what was sent', async (t) => {
+    const { client: other, port: to } = await boot((master) => { addController(master, 'raw', class { show(obj) { return { ...obj.params.formData }; } }, { 'post /raw': 'show' }); });
+    t.after(() => other.close());
+    for (const body of ['5', '"text"', 'null', 'true']) {
+        const answer = await send(to, { method: 'POST', path: '/raw', headers: { 'content-type': 'application/json' }, body });
+        assert.deepEqual(JSON.parse(answer.text), { error: 'The JSON body is not an object or a list', _rawBody: body });
+    }
+});

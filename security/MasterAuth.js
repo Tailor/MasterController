@@ -562,7 +562,7 @@ export class AuthenticationService {
             if (payload[c.type] === undefined) payload[c.type] = c.value;
             else payload[c.type] = [].concat(payload[c.type], c.value);
         }
-        return jwt.sign(payload, key, { algorithm: scheme.algorithm, expiresIn: expiresIn || scheme.expiresIn || '1h', issuer: scheme.issuer, audience: scheme.audience, ...opts });
+        return jwt.sign(payload, key, { algorithm: scheme.algorithm, expiresIn: expiresIn ?? scheme.expiresIn ?? '1h', issuer: scheme.issuer, audience: scheme.audience, ...opts });
     }
     verifyToken(token, { scheme: schemeName } = {}) {
         const scheme = this.scheme(schemeName || this._firstSchemeOfType('bearer') || this.defaultScheme);
@@ -602,7 +602,8 @@ export class AuthenticationService {
     }
 
     async _meets(req, user, requestObject) {
-        if (req.roles && req.roles.length && !req.roles.some(r => user.isInRole(r))) return false;
+        // An empty list lets nobody in: it is what is left of a setting that is missing
+        if (req.roles && !req.roles.some(r => user.isInRole(r))) return false;
         if (req.claims) {
             for (const [type, want] of Object.entries(req.claims)) {
                 // `true` asks for a claim that holds: { email_verified: true } is not met by the value false

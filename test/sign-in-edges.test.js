@@ -158,3 +158,9 @@ test('the name of the header of a token may have capitals', async () => {
 test('this.user is the user that this.authorize({ schemes }) has found', async () => {
     assert.deepEqual(JSON.parse((await send(port, { path: '/me', headers: { 'x-key': 'good' } })).text), { id: 'k1' });
 });
+
+test('expiresIn: 0 is a token whose time is over, not one of an hour', () => {
+    const auth = new AuthenticationService({}).addJwtBearer('bearer', { secret: SECRET, clockToleranceSec: 0 });
+    const { iat, exp } = jwt.decode(auth.issueToken({ sub: 'a' }, { expiresIn: 0 })).payload;
+    assert.equal(exp, iat);
+});

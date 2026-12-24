@@ -15,7 +15,8 @@ import { dirname } from 'node:path';
 import MasterAction from './MasterAction.js';
 import MasterActionFilters from './MasterActionFilters.js';
 import SecurityEnforcement from './security/SecurityEnforcement.js';
-import { MasterPipeline, breakOffAnswer } from './MasterPipeline.js';
+import { MasterPipeline } from './MasterPipeline.js';
+import { breakOffAnswer, forgetPreparedAnswer } from './error/MasterBackendErrorHandler.js';
 import { MasterTimeout } from './MasterTimeout.js';
 import { MasterRouter } from './MasterRouter.js';
 import { MasterRequest, RequestError, parseRequestUrl, closeAfterBody, endAfterBody } from './MasterRequest.js';
@@ -92,6 +93,28 @@ logger.info({
     }
 });
 
+
+/** Does the browser have this file already? If-None-Match is a list, and counts more than the date (RFC 9110, 13.2.2). */
+function isUnchanged(headers, etag, changed) {
+    const known = headers['if-none-match'];
+    if (known !== undefined) return known.split(',').some((tag) => ['*', etag, etag.slice(2)].includes(tag.trim()));
+    return Math.floor(changed.getTime() / 1000) * 1000 <= Date.parse(headers['if-modified-since']);
+}
+
+/**
+ * The part of a file that `Range: bytes=…` asks for. null: all of it, also for several parts at once, which a
+ * server may answer so. false: the file has no such part.
+ */
+function partOf(headers, size, changed) {
+    const [, first, last] = /^bytes=(\d*)-(\d*)$/.exec(String(headers.range).trim()) || [];
+    if (!first && !last) return null;
+    if (first && last && Number(last) < Number(first)) return null;
+    // A download goes on only while the file is the same. Its ETag is a weak one and cannot tell that (RFC 9110, 13.1.5).
+    if (headers['if-range'] !== undefined && headers['if-range'] !== changed.toUTCString()) return null;
+    const start = first ? Number(first) : Math.max(0, size - Number(last));
+    const end = first && last ? Math.min(Number(last), size - 1) : size - 1;
+    return start <= end ? { start, end } : false;
+}
 
 class MasterControl {
     controllerList = {}
@@ -1559,7 +1582,7 @@ class MasterControl {
                     ctx.response.destroy();   // the client has to see that the rest is missing
                     return;
                 }
-                for (const name of ['Content-Length', 'ETag', 'Last-Modified', 'Cache-Control']) ctx.response.removeHeader(name);
+                forgetPreparedAnswer(ctx.response);
                 ctx.response.statusCode = 500;
                 ctx.response.setHeader('Content-Type', 'text/plain');
                 ctx.response.end('Internal Server Error');
@@ -1577,28 +1600,6 @@ class MasterControl {
                     // ETag format: "size-mtime" (weak ETag for better performance)
                     const etag = `W/"${stats.size}-${stats.mtime.getTime()}"`;
 
-                    // CRITICAL FIX: Check If-None-Match header for 304 Not Modified
-                    const clientETag = ctx.request.headers['if-none-match'];
-                    if (clientETag === etag) {
-                        // File hasn't changed, return 304 Not Modified
-                        logger.debug({
-                            code: 'MC_STATIC_304',
-                            message: 'Returning 304 Not Modified',
-                            path: finalPath,
-                            etag: etag
-                        });
-                        ctx.response.statusCode = 304;
-                        ctx.response.setHeader('ETag', etag);
-                        ctx.response.end();
-                        return;
-                    }
-
-                    // Set common headers for both streaming and buffered responses
-                    ctx.response.setHeader('Content-Type', mimeType || 'application/octet-stream');
-                    ctx.response.setHeader('X-Content-Type-Options', 'nosniff');
-                    ctx.response.setHeader('Content-Length', fileSize);
-
-                    // CRITICAL FIX: Add caching headers
                     ctx.response.setHeader('ETag', etag);
                     ctx.response.setHeader('Last-Modified', stats.mtime.toUTCString());
 
@@ -1615,16 +1616,50 @@ class MasterControl {
                         ctx.response.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
                     }
 
-                    if (fileSize > STREAM_THRESHOLD) {
+                    if (isUnchanged(ctx.request.headers, etag, stats.mtime)) {
+                        // File hasn't changed, return 304 Not Modified
+                        logger.debug({
+                            code: 'MC_STATIC_304',
+                            message: 'Returning 304 Not Modified',
+                            path: finalPath,
+                            etag: etag
+                        });
+                        ctx.response.statusCode = 304;
+                        ctx.response.end();
+                        return;
+                    }
+
+                    // A video in Safari is asked for in parts, and so is a download that goes on
+                    const part = ctx.type === 'get' ? partOf(ctx.request.headers, fileSize, stats.mtime) : null;
+                    ctx.response.setHeader('Accept-Ranges', 'bytes');
+                    if (part === false) {
+                        forgetPreparedAnswer(ctx.response);
+                        ctx.response.statusCode = 416;
+                        ctx.response.setHeader('Content-Range', `bytes */${fileSize}`);
+                        ctx.response.end();
+                        return;
+                    }
+                    if (part) {
+                        ctx.response.statusCode = 206;
+                        ctx.response.setHeader('Content-Range', `bytes ${part.start}-${part.end}/${fileSize}`);
+                    }
+                    const length = part ? part.end - part.start + 1 : fileSize;
+
+                    // Set common headers for both streaming and buffered responses
+                    ctx.response.setHeader('Content-Type', mimeType || 'application/octet-stream');
+                    ctx.response.setHeader('X-Content-Type-Options', 'nosniff');
+                    ctx.response.setHeader('Content-Length', length);
+
+                    if (length > STREAM_THRESHOLD || part) {
                         // PERFORMANCE: Stream large files (>1MB) to avoid memory issues
                         logger.debug({
                             code: 'MC_STATIC_STREAMING',
                             message: 'Streaming large static file',
                             path: finalPath,
-                            size: fileSize
+                            size: length
                         });
 
-                        const readStream = fs.createReadStream(finalPath);
+                        const readStream = fs.createReadStream(finalPath, part || {});
 
                         readStream.on('error', (err) => {
                             logger.error({
@@ -1779,6 +1814,7 @@ class MasterControl {
         } catch (error) {
             console.error('Pipeline execution failed:', error);
             if (!res.headersSent) {
+                forgetPreparedAnswer(res);
                 res.statusCode = 500;
                 res.end('Internal Server Error');
             } else {
@@ -1983,6 +2019,7 @@ class MasterControl {
             });
 
             if (!ctx.response.headersSent) {
+                forgetPreparedAnswer(ctx.response);
                 ctx.response.statusCode = status;
                 ctx.response.setHeader('Content-Type', 'application/json');
                 // SECURITY (v3.0): never echo raw error.message to clients,

@@ -43,6 +43,7 @@ const PROXY_BODY_MS = 2000;
 
 // Why a body was not read to its end: the second argument of the callbacks of the body readers
 const TOO_LARGE = 'too large';
+const TOO_MANY = 'too many fields';
 const BROKEN_OFF = 'broken off';
 
 /**
@@ -169,7 +170,8 @@ function parseRequestUrl(rawUrl) {
     return {
         pathname,
         search,
-        query: querystring.parse(search.slice(1)),
+        // Without maxKeys: 0 it leaves out every value after the 1000th. The length of an address is limited already.
+        query: querystring.parse(search.slice(1), undefined, undefined, { maxKeys: 0 }),
         path: pathname + search,
         hash
     };
@@ -343,6 +345,10 @@ class MasterRequest{
                     reject(new RequestError(413, 'MC_REQ_BODY_TOO_LARGE', `${data.error} (at most ${data.maxSize} bytes)`));
                     return;
                 }
+                if (reason === TOO_MANY) {
+                    reject(new RequestError(413, 'MC_REQ_BODY_TOO_LARGE', data.error));
+                    return;
+                }
                 if (reason === BROKEN_OFF) {
                     reject(new RequestError(CLIENT_CLOSED_REQUEST, 'MC_REQ_ABORTED', 'The request ended before its body was complete'));
                     return;
@@ -422,7 +428,9 @@ class MasterRequest{
                                 const discardUploads = () => { for (const file of uploadedFiles) discard(file); };
 
                                 form.on('field', function(field, value) {
-                                    parsed.formData.fields[field] = value;
+                                    // Two checkboxes of one name are a list, as in a form without files
+                                    const { fields } = parsed.formData;
+                                    fields[field] = field in fields ? [].concat(fields[field], value) : value;
                                 });
 
                                 form.on('fileBegin', function(formname, file) {
@@ -900,6 +908,12 @@ class MasterRequest{
           if (errorOccurred) return;
 
           buffer += decoder.end();
+          // qs would leave out the fields after the last one that it takes, and nobody would know
+          const maxFields = this.options?.formidable?.maxFields || SIZE_LIMITS.MAX_FIELDS;
+          if (buffer.split('&', maxFields + 1).length > maxFields) {
+              this._handleStreamError(request, 'MC_REQ_TOO_MANY_FIELDS', `The form has more than ${maxFields} fields`, func, { maxFields }, TOO_MANY);
+              return;
+          }
           // v2.1.0: pin prototype-safe options. `qs` 6.x defaults to
           // allowPrototypes:false today, but relying on library defaults
           // silently regresses if the dep is downgraded or its defaults
@@ -910,7 +924,7 @@ class MasterRequest{
           const buff = qs.parse(buffer, {
               plainObjects: true,
               allowPrototypes: false,
-              parameterLimit: 1000,
+              parameterLimit: maxFields,
               depth: 5,
               arrayLimit: ARRAY_LIMIT
           });
@@ -1018,6 +1032,10 @@ class MasterRequest{
 
             try {
                 const buff = JSON.parse(buffer);
+                if (buff === null || typeof buff !== 'object') {
+                    func({ error: 'The JSON body is not an object or a list', _rawBody: buffer });
+                    return;
+                }
                 // IMPORTANT: Preserve raw body for webhook signature verification
                 // Many webhook providers (Stripe, GitHub, Shopify, etc.) require the
                 // exact raw body string to verify HMAC signatures

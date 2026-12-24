@@ -6,7 +6,7 @@ import net from 'node:net';
 import { Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { performanceTracker } from '../error/MasterErrorMiddleware.js';
-import { boot, addController, send } from './helpers.js';
+import { boot, addController, send, logged } from './helpers.js';
 
 const begin = (obj) => { obj.response.writeHead(200, { 'Content-Type': 'text/plain' }); obj.response.write('begin'); };
 
@@ -114,4 +114,45 @@ test('redirectToAction() gives the second action what the first one has', async 
     const same = { type: 'get', text: 'Hallo', culture: 'de', version: '1.0', requestId: 'abc', app: true };
     assert.deepEqual(JSON.parse((await send(port, { path: '/first', headers })).text), { id: 7, ...same });
     assert.deepEqual(JSON.parse((await send(port, { path: '/bare', headers })).text), { id: null, ...same });
+});
+
+test('a middleware may throw anything, and what it had prepared is not in the 500', async (t) => {
+    const seen = [];
+    const { client: other, port: to } = await boot((master) => {
+        const fail = (thrown) => (branch) => branch.use((ctx) => {
+            ctx.response.setHeader('Content-Length', 5000);
+            ctx.response.setHeader('ETag', '"x"');
+            throw thrown;
+        });
+        master.pipeline.map('/null', fail(null));
+        master.pipeline.map('/nothing', fail(undefined));
+        master.pipeline.map('/text', fail('no such file'));
+        master.pipeline.useError(async (error, ctx, next) => { seen.push(error?.message ?? error); await next(); });
+        master.pipeline.errorHandlers.reverse();
+    });
+    t.after(() => other.close());
+    logged.length = 0;
+    for (const path of ['/null', '/nothing', '/text']) {
+        const answer = await send(to, { path });
+        assert.equal(answer.status, 500, path);
+        assert.equal(Number(answer.headers['content-length'] ?? answer.text.length), Buffer.byteLength(answer.text), path);
+        assert.equal(answer.headers.etag, undefined, path);
+    }
+    assert.deepEqual(seen, ['null', 'undefined', 'no such file']);
+    assert.deepEqual(logged.filter((entry) => entry.code === 'MC_ERR_ERROR_HANDLER_FAILED'), []);
+});
+
+test('returnJson() without a value writes null, and answers without a body announce none', async (t) => {
+    const { client: other, port: to } = await boot((master) => addController(master, 'empty', class {
+        nothing() { this.returnJson(undefined); }
+        gone() { this.statusCode(204, { a: 1 }); }
+        same() { this.statusCode(304, { a: 1 }); }
+    }, { '/nothing': 'nothing', '/gone': 'gone', '/same': 'same' }));
+    t.after(() => other.close());
+    const answer = await send(to, { path: '/nothing' });
+    assert.deepEqual([answer.status, answer.text], [200, 'null']);
+    for (const [path, status] of [['/gone', 204], ['/same', 304]]) {
+        const { status: got, headers } = await send(to, { path });
+        assert.deepEqual([got, headers['content-type'], headers['content-length']], [status, undefined, undefined], path);
+    }
 });

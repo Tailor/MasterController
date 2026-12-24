@@ -298,3 +298,27 @@ test('compression: a source waits for a client that reads slowly', async () => {
         assert.equal(size, 500 * block.length);
     } finally { request.destroy(); await client.close(); }
 });
+
+test('an entry with no time left is not kept', async () => {
+    const store = new MemoryCacheStore();
+    const values = new Map();
+    const client = { get: async (key) => values.get(key) ?? null, set: async (key, value) => { values.set(key, value); }, del: async (key) => { values.delete(key); } };
+    for (const cache of [store, new RedisCacheStore(client)]) {
+        for (const ttlMs of [0, -5, NaN]) {
+            await cache.set('token', 'old');
+            await cache.set('token', 'new', { ttlMs });
+            assert.equal(await cache.get('token') ?? null, null, String(ttlMs));
+        }
+        await cache.set('token', 'stays', { ttlMs: undefined });
+        assert.equal(await cache.get('token'), 'stays');
+    }
+});
+
+test('compression: a compressed file does not offer its parts', async () => {
+    const { client, port } = await compressing({ '/': ({ response }) => { plain(response); response.setHeader('Accept-Ranges', 'bytes'); response.end(text); } });
+    try {
+        const packed = await send(port, { headers: { 'accept-encoding': 'gzip' } });
+        assert.deepEqual([packed.headers['content-encoding'], packed.headers['accept-ranges']], ['gzip', undefined]);
+        assert.equal((await send(port)).headers['accept-ranges'], 'bytes');
+    } finally { await client.close(); }
+});

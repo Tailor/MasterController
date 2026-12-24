@@ -152,3 +152,12 @@ test('an async socket action that fails does not end the process, and the client
     assert.deepEqual(emitted, [['saved', { a: 1 }], ['error', { error: 'Controller action failed', code: 'MC_SOCKET_LOAD_ERROR', action: 'save' }]]);
     assert.ok(logged.some((entry) => entry.code === 'MC_SOCKET_LOAD_ERROR'));
 });
+
+test('when a service cannot start, those that run already are stopped', async () => {
+    const app = new MasterControl();
+    const calls = [];
+    const service = (name, start) => ({ name, start: async () => { calls.push(`start ${name}`); if (start) await start(); }, stop: async () => { calls.push(`stop ${name}`); if (name === 'b') throw new Error('b does not stop'); } });
+    for (const one of [service('a'), service('b'), service('c', () => { throw new Error('no connection'); }), service('d')]) app.addHostedService(one);
+    await assert.rejects(app.hosting.start(), /Hosted service 'c' failed to start: no connection/);
+    assert.deepEqual(calls, ['start a', 'start b', 'start c', 'stop b', 'stop a']);
+});

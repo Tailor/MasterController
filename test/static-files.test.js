@@ -62,7 +62,7 @@ test('a file that cannot be read is a whole 500, which nobody may keep', async (
     mock.method(fs, 'readFile', (_path, done) => done(Object.assign(new Error('EACCES'), { code: 'EACCES' })), { times: 1 });
     const answer = await send(port, { path: '/app.js' });
     assert.deepEqual([answer.status, answer.text], [500, 'Internal Server Error']);
-    for (const name of ['cache-control', 'etag', 'last-modified']) assert.equal(answer.headers[name], undefined, name);
+    assert.deepEqual([answer.headers['cache-control'], answer.headers.etag, answer.headers['last-modified']], ['no-store', undefined, undefined]);
     assert.equal((await send(port, { path: '/app.js' })).headers['cache-control'], 'public, max-age=31536000, immutable');
 });
 
@@ -106,4 +106,42 @@ test('enableHSTS({ maxAge: 0 }) takes the promise back', () => {
     master.enableHSTS({ maxAge: 0 });
     assert.equal(master._hstsMaxAge, 0);
     master.enableHSTS({ maxAge: before, includeSubDomains: false });
+});
+
+test('a browser that has a file already is told so, however it asks', async () => {
+    const { headers: { etag, 'last-modified': changed } } = await send(port, { path: '/data.json' });
+    const day = 24 * 3600 * 1000;
+    const at = (offset) => new Date(Date.parse(changed) + offset).toUTCString();
+    for (const [headers, status] of [
+        [{ 'if-none-match': `"other", ${etag}` }, 304], [{ 'if-none-match': '*' }, 304], [{ 'if-none-match': etag.slice(2) }, 304], [{ 'if-none-match': '"other"' }, 200],
+        [{ 'if-modified-since': changed }, 304], [{ 'if-modified-since': at(day) }, 304], [{ 'if-modified-since': at(-day) }, 200], [{ 'if-modified-since': 'yesterday' }, 200],
+        [{ 'if-none-match': '"other"', 'if-modified-since': changed }, 200],
+    ]) {
+        const answer = await send(port, { path: '/data.json', headers });
+        assert.deepEqual([answer.status, answer.text, answer.headers.etag], [status, status === 304 ? '' : '{"file":true}', etag], JSON.stringify(headers));
+    }
+    assert.equal((await send(port, { path: '/app.js', headers: { 'if-none-match': '*' } })).headers['cache-control'], 'public, max-age=31536000, immutable');
+});
+
+test('a part of a file is sent as that part', async () => {
+    const whole = '{"file":true}';
+    const { headers: { 'last-modified': changed, 'accept-ranges': unit } } = await send(port, { path: '/data.json' });
+    assert.equal(unit, 'bytes');
+    for (const [range, from, to] of [['bytes=0-1', 0, 1], ['bytes=2-', 2, 12], ['bytes=-3', 10, 12], ['bytes=5-999', 5, 12], ['bytes=-999', 0, 12]]) {
+        const answer = await send(port, { path: '/data.json', headers: { range } });
+        assert.deepEqual([answer.status, answer.text, answer.headers['content-range'], answer.headers['content-length']], [206, whole.slice(from, to + 1), `bytes ${from}-${to}/13`, String(to - from + 1)], range);
+    }
+    for (const range of ['bytes=13-', 'bytes=-0']) {
+        const answer = await send(port, { path: '/data.json', headers: { range } });
+        assert.deepEqual([answer.status, answer.text, answer.headers['content-range'], answer.headers.etag], [416, '', 'bytes */13', undefined], range);
+    }
+    // Several parts, no range at all, or a file that is not the one of the first part any more: all of it
+    for (const headers of [{ range: 'bytes=0-1,4-5' }, { range: 'bytes=5-2' }, { range: 'lines=1-2' }, { range: 'bytes=-' }, { range: 'bytes=0-1', 'if-range': '"other"' }]) {
+        const answer = await send(port, { path: '/data.json', headers });
+        assert.deepEqual([answer.status, answer.text], [200, whole], JSON.stringify(headers));
+    }
+    assert.equal((await send(port, { path: '/data.json', headers: { range: 'bytes=0-1', 'if-range': changed } })).status, 206);
+    assert.equal((await send(port, { method: 'HEAD', path: '/data.json', headers: { range: 'bytes=0-1' } })).status, 200);
+    const big = await send(port, { path: '/film.bin', headers: { range: 'bytes=20971510-' } });
+    assert.deepEqual([big.status, big.text.length], [206, 10]);
 });

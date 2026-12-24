@@ -2,6 +2,8 @@
 // version 1.0
 
 import { logger } from './error/MasterErrorLogger.js';
+import { breakOffAnswer, forgetPreparedAnswer } from './error/MasterBackendErrorHandler.js';
+import { toError } from './error/MasterErrorHandler.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -18,16 +20,11 @@ function decodePath(requestPath) {
     }).join('/');
 }
 
-/**
- * An error came after the headers were sent. The status cannot tell it any more, and nobody would end the
- * answer: close the connection, so that the client sees a broken answer and does not wait for the rest.
- * A stream that is piped into the answer goes on, because it ends the answer itself.
- */
-function breakOffAnswer(response) {
-    if (!response || !response.headersSent || response.writableEnded || typeof response.destroy !== 'function') return;
-    if (response.listenerCount('unpipe') > 0) return;
-    // What was written goes out first: a browser that has nothing at all may send the request again
-    setImmediate(() => { if (!response.writableEnded) response.destroy(); });
+/** Does a path fit a RegExp? The path of a request has no capitals, so one that is written with them fits as well. */
+export function pathFits(pattern, requestPath) {
+    // Without the flags g and y: with them a RegExp goes on where the last request ended
+    const flags = pattern.flags.replace(/[giy]/g, '');
+    return new RegExp(pattern.source, flags).test(requestPath) || new RegExp(pattern.source, `${flags}i`).test(requestPath);
 }
 
 class MasterPipeline {
@@ -236,10 +233,12 @@ class MasterPipeline {
     /**
      * Handle errors through error handler chain
      *
-     * @param {Error} error - The error that occurred
+     * @param {Error} thrown - The error that occurred
      * @param {Object} context - Request context
      */
-    async _handleError(error, context) {
+    async _handleError(thrown, context) {
+        // `throw null` is allowed. A handler that reads error.message of it would fail itself.
+        const error = thrown ?? toError(thrown);
         let errorIndex = 0;
         let leaveBranch = false;
 
@@ -255,11 +254,12 @@ class MasterPipeline {
                 logger.error({
                     code: 'MC_ERR_UNHANDLED',
                     message: 'Unhandled error in middleware pipeline',
-                    error: error.message,
-                    stack: error.stack
+                    error: toError(error).message,
+                    stack: toError(error).stack
                 });
 
                 if (!context.response.headersSent) {
+                    forgetPreparedAnswer(context.response);
                     context.response.statusCode = HTTP_STATUS.INTERNAL_ERROR;
                     context.response.end('Internal Server Error');
                 } else {
@@ -277,14 +277,14 @@ class MasterPipeline {
                 logger.error({
                     code: 'MC_ERR_ERROR_HANDLER_FAILED',
                     message: 'Error handler threw an error',
-                    error: handlerError.message
+                    error: toError(handlerError).message
                 });
                 await nextError();
             }
         };
 
         await nextError();
-        if (leaveBranch) throw error;
+        if (leaveBranch) throw thrown;
     }
 
     /**
@@ -299,7 +299,8 @@ class MasterPipeline {
         requestPath = '/' + requestPath.replace(/^\/|\/$/g, '');
 
         if (typeof pattern === 'string') {
-            pattern = '/' + pattern.replace(/^\/|\/$/g, '');
+            // The path of a request has no capitals (ctx.pathName)
+            pattern = '/' + pattern.replace(/^\/|\/$/g, '').toLowerCase();
             // '/über-uns' comes percent-encoded, as it does for the router
             if (/[^\x21-\x7E]/.test(pattern)) requestPath = decodePath(requestPath);
 
@@ -314,8 +315,7 @@ class MasterPipeline {
         }
 
         if (pattern instanceof RegExp) {
-            pattern.lastIndex = 0;   // with the flag g or y it would go on where the last request ended
-            return pattern.test(requestPath);
+            return pathFits(pattern, requestPath);
         }
 
         return false;
@@ -421,4 +421,4 @@ class MasterPipeline {
 }
 
 // Export for MasterControl to register (prevents circular dependency)
-export { MasterPipeline, breakOffAnswer };
+export { MasterPipeline };

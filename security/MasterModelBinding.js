@@ -80,12 +80,22 @@ function defaultOf(rule) {
     return plain ? structuredClone(value) : value;
 }
 
+const MONTH = /\b(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?)\b/gi;
+const DATE_WORD = /^(mon(day)?|tue(s(day)?)?|wed(nesday)?|thu(r(s(day)?)?)?|fri(day)?|sat(urday)?|sun(day)?|t|z|am|pm|utc?|gmt|[ecmp][sd]t)$/i;
+
 /** A Date, or an invalid one. JavaScript makes 1970 of `true` and 3 March of '2026-02-31'. */
 function toDate(value) {
     if (value instanceof Date) return value;
+    if (typeof value === 'number') return new Date(value);
+    if (typeof value !== 'string') return new Date(NaN);
     const day = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/.exec(value);
     const exists = !day || new Date(Date.UTC(day[1], day[2] - 1, day[3])).getUTCDate() === Number(day[3]);
-    return new Date(exists && (typeof value === 'string' || typeof value === 'number') ? value : NaN);
+    // It also makes 1 December 2001 of 'abc 12' and of '12'. What it writes itself ends with '(Central European Time)'.
+    const text = value.replace(/\([^()]*\)/g, '');
+    const months = text.match(MONTH) || [];
+    const isDate = /^\s*[+-]?\d{4,6}(-|\s*$)/.test(text) || (text.match(/\d+/g) || []).length + months.length >= 3;
+    const isRead = (text.match(/[a-z]+/gi) || []).every((word) => word.search(MONTH) === 0 || DATE_WORD.test(word));
+    return new Date(exists && isDate && isRead ? value : NaN);
 }
 
 /** Coerce + check one value against a rule. Returns { value, errors: [] }. */
@@ -344,7 +354,8 @@ export class MasterResults {
     _sendJson(status, data, headers = {}) {
         const res = this._res();
         if (!res || res.headersSent || res._headerSent) return;
-        if (data === undefined || data === null) { res.writeHead(status, headers); res.end(); return; }
+        // 204, 205 and 304 have no body, so nothing may announce one
+        if (data === undefined || data === null || [204, 205, 304].includes(status)) { res.writeHead(status, headers); res.end(); return; }
         const json = stringifyResponse(data);
         res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json), ...headers });
         res.end(json);

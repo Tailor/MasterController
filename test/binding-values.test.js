@@ -142,3 +142,13 @@ test('over HTTP', async (t) => {
         open[0].destroy();
     });
 });
+
+test('a text that JavaScript only guesses a date from is none', async () => {
+    for (const value of ['abc 12', '12', 'room 5', 'version 2 1', 'x 2026-01-02', '2026-01-02 or later', '']) await refused(value, { type: 'date', required: true });
+    // A day alone is one in UTC, and a day in words is a local one, as in JavaScript
+    const day = async (value) => { const date = await check(value, 'date'); return [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate()].join('-'); };
+    for (const value of ['2026-12-24', '2026-12-24T10:00:00', '2026-12-24 10:00', 'Dec 24, 2026 UTC', '24 December 2026 3:00 PM UTC', 'Thu, 24 Dec 2026 12:00:00 GMT', String(new Date(2026, 11, 24, 12)), '12/24/2026 12:00', '2026/12/24 12:00']) assert.equal(await day(value), '2026-12-24', value);
+    assert.equal((await check('2026-12', 'date')).toISOString(), '2026-12-01T00:00:00.000Z');
+    assert.equal((await check('2026', 'date')).toISOString(), '2026-01-01T00:00:00.000Z');
+    assert.equal((await check(0, 'datetime')).getTime(), 0);
+});

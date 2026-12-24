@@ -278,14 +278,19 @@ export class HostedServiceManager {
     /** Start every hosted service in registration order (a failing start aborts the boot — ASP.NET behavior). */
     async start() {
         if (this.started) return;
-        for (const { name, service } of this._entries) {
+        const running = [];
+        for (const entry of this._entries) {
+            const { name, service } = entry;
             try {
                 await service.start(this.lifetime.stoppingSignal);
+                running.push(entry);
                 logger.info({ code: 'MC_HOSTED_STARTED', service: name });
             } catch (err) {
                 logger.error({ code: 'MC_HOSTED_START_FAILED', service: name, error: err && err.message, stack: err && err.stack });
                 const e = new Error(`Hosted service '${name}' failed to start: ${err && err.message}`);
                 e.cause = err; e.code = 'MC_HOSTED_START_FAILED';
+                // The app does not start. Those that run already would keep the process alive, and go on with their work.
+                await this._stopServices(running, Date.now() + this.shutdownTimeoutMs);
                 throw e;
             }
         }
@@ -317,21 +322,26 @@ export class HostedServiceManager {
                     if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
                 }
             }
-            for (const { name, service } of [...this._entries].reverse()) {
-                const remaining = Math.max(1, deadline - Date.now());
-                try {
-                    const r = await withTimeout(Promise.resolve(typeof service.stop === 'function' ? service.stop({ timeoutMs: remaining }) : undefined), remaining);
-                    if (r.timedOut) logger.warn({ code: 'MC_HOSTED_STOP_TIMEOUT', service: name, timeoutMs: remaining });
-                    else logger.info({ code: 'MC_HOSTED_STOPPED', service: name });
-                } catch (err) {
-                    logger.error({ code: 'MC_HOSTED_STOP_ERROR', service: name, error: err && err.message });
-                }
-            }
+            await this._stopServices(this._entries, deadline);
             this.started = false;
             await this.lifetime._fire('stopped', { reason });
             logger.info({ code: 'MC_HOST_STOPPED' });
         })();
         return this._stopping;
+    }
+
+    /** Stop these services one after the other, the last one first. None of them can keep the others from it. */
+    async _stopServices(entries, deadline) {
+        for (const { name, service } of [...entries].reverse()) {
+            const remaining = Math.max(1, deadline - Date.now());
+            try {
+                const r = await withTimeout(Promise.resolve(typeof service.stop === 'function' ? service.stop({ timeoutMs: remaining }) : undefined), remaining);
+                if (r.timedOut) logger.warn({ code: 'MC_HOSTED_STOP_TIMEOUT', service: name, timeoutMs: remaining });
+                else logger.info({ code: 'MC_HOSTED_STOPPED', service: name });
+            } catch (err) {
+                logger.error({ code: 'MC_HOSTED_STOP_ERROR', service: name, error: err && err.message });
+            }
+        }
     }
 
     /** Install SIGTERM/SIGINT handlers that run stop() then exit (unless exit: false). */

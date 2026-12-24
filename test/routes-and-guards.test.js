@@ -133,3 +133,28 @@ test('a second next() does not go on behind a middleware that has stopped the re
     assert.equal((await send(port, { path: '/a' })).status, 403);
     assert.equal(ran, 0);
 });
+
+test('an address with nothing in the place of a value is another address', async (t) => {
+    const { client, port } = await boot((master) => addController(master, 'items', ItemsController, { '/things/:id/edit': 'show', '/v:version/list': 'show' }));
+    t.after(() => client.close());
+    for (const [path, status] of [['/things/7/edit', 200], ['/things//edit', 404], ['/v2/list', 200], ['/v/list', 404]]) assert.equal((await send(port, { path })).status, status, path);
+});
+
+test('an empty list of roles lets nobody in', async (t) => {
+    const { client, port } = await boot((master) => {
+        master.auth.addScheme('header', { authenticate: ({ request }) => (request.headers['x-user'] ? { sub: request.headers['x-user'], roles: ['admin'] } : null) });
+        for (const [path, authorize] of [['/none', { roles: [] }], ['/list', []], ['/admin', ['admin']], ['/any', true]]) addController(master, 'items', ItemsController, { [path]: 'show' }, { authorize });
+    });
+    t.after(() => client.close());
+    for (const [path, status] of [['/none', 403], ['/list', 403], ['/admin', 200], ['/any', 200]]) assert.equal((await send(port, { path, headers: { ...json, 'x-user': 'u1' } })).status, status, path);
+});
+
+test('pipeline.map(): a path or a RegExp may be written with capitals, and answers the same every time', async (t) => {
+    const { client, port } = await boot((master) => {
+        for (const pattern of ['/Api/*', '/Admin', /^\/Reports/, /^\/files\/\d+$/g, /^\/[^A-Z]+-own$/]) master.pipeline.map(pattern, guard);
+        addController(master, 'items', ItemsController, { '/free': 'show' });
+    });
+    t.after(() => client.close());
+    for (const path of ['/api/a', '/API/b', '/admin', '/admin/x', '/reports/1', '/files/1', '/files/1', '/files/2', '/my-own']) assert.equal((await send(port, { path })).text, 'guard', path);
+    assert.equal((await send(port, { path: '/free' })).status, 200);
+});

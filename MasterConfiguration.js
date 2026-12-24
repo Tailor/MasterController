@@ -26,8 +26,14 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { logger } from './error/MasterErrorLogger.js';
 
-// How often to look for a watched file that has been taken away
-const MISSING_FILE_INTERVAL_MS = 250;
+// How often to look at the files with reloadOnChange
+const WATCH_INTERVAL_MS = 250;
+
+/** Differs when a file has changed, was taken away or is another one. */
+function stateOf(file) {
+    const stats = fs.statSync(file, { throwIfNoEntry: false });
+    return stats ? [stats.mtimeMs, stats.size, stats.ino].join() : 'missing';
+}
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isIndex = (key) => /^(0|[1-9]\d{0,5})$/.test(key);
@@ -154,6 +160,11 @@ export class ConfigurationRoot {
     /** (Re)load every source in order. Safe to call again (e.g. after root/environment change). */
     build() {
         let data = {};
+        // Before anything is read: what changes after this is seen by the next look
+        for (const src of this._sources.filter((one) => one.path && one.reloadOnChange)) {
+            src.state = stateOf(src.path);
+            src.seen ||= src.state !== 'missing';
+        }
         for (const src of this._sources) {
             let part;
             try { part = src.good = src.load(src.good) || {}; }
@@ -211,20 +222,12 @@ export class ConfigurationRoot {
                 logger.error({ code: 'MC_CONFIG_SOURCE_FAILED', message: `${err.message}. The last good configuration stays in use.` });
             }
         };
-        for (const src of this._sources) {
-            if (src.kind !== 'json' || !src.reloadOnChange) continue;
-            let watcher;
-            try { watcher = fs.watch(src.path, { persistent: false }, changed); src.seen = true; }
-            catch (err) {
-                // It was never there, or this platform has no fs.watch
-                if (err.code !== 'ENOENT' || !src.seen) continue;
-                // It was taken away: look for it until it is back and has something in it
-                const timer = setInterval(() => { if (fs.statSync(src.path, { throwIfNoEntry: false })?.size) changed(); }, MISSING_FILE_INTERVAL_MS);
-                timer.unref();
-                watcher = { close: () => clearInterval(timer) };
-            }
-            this._watchers.push(watcher);
-        }
+        const watched = this._sources.filter((src) => src.kind === 'json' && src.reloadOnChange && src.seen);
+        if (!watched.length) return;
+        // Not with fs.watch(): it says nothing of a change that comes before it has begun, and is blind on some disks
+        const timer = setInterval(() => { if (watched.some((src) => stateOf(src.path) !== src.state)) changed(); }, WATCH_INTERVAL_MS);
+        timer.unref();
+        this._watchers.push({ close: () => clearInterval(timer) });
     }
     close() { for (const w of this._watchers) { try { w.close(); } catch (_) { /* ignore */ } } this._watchers = []; }
 
