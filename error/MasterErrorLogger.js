@@ -32,13 +32,55 @@ const WEBHOOK_TIMEOUT_MS = 10000;
 // So many different errors of one code are written within dedupeWindowMs; the rest is only counted
 const DIFFERENT_ERRORS_PER_CODE = 20;
 
-/** What makes two errors of the same code different: their text and the place they come from. */
+/**
+ * What a line may tell in `details`. The names are listed one by one: a session id, an IP address or what a visitor
+ * typed must not get into a log because somebody passed it. A new field of a line of the framework belongs in here, or in
+ * the list of test/log-details.test.js that says what is left out.
+ */
+const DETAILS = new Set([
+  // what went wrong
+  'error', 'reason', 'detail', 'severity', 'statusCode', 'status',
+  // where
+  'path', 'requestPath', 'requestedPath', 'resolvedPath', 'url', 'method', 'host', 'filePath', 'folder', 'routePattern', 'pattern',
+  'controller', 'action', 'namespace', 'filterType', 'service', 'event', 'eventName', 'socketId', 'scheme', 'key', 'prefix', 'hash', 'metric', 'etag',
+  // how long, how big, how many
+  'duration', 'elapsed', 'timeout', 'timeoutMs', 'maxTime', 'globalTimeout', 'ttl', 'interval', 'blockDuration', 'blockedUntil',
+  'contentType', 'filename', 'size', 'maxSize', 'totalSize', 'maxBytes', 'receivedBytes', 'length', 'inputLength', 'truncated',
+  'count', 'points', 'activeRequests', 'clearedRequests', 'clearedHandlers', 'enabled',
+  'heapUsed', 'heapTotal', 'memoryUsagePercent', 'threshold', 'growth', 'oldAvg', 'newAvg',
+  // what to do
+  'suggestion', 'recommendation', 'removal'
+]);
+
+// A token can be in the query of these
+const ADDRESSES = new Set(['path', 'requestPath', 'requestedPath', 'url']);
+
+const LONGEST_DETAIL = 500;
+
+/** The fields of DETAILS that a line has, as short texts, numbers and yes or no. Null when there are none. */
+function detailsOf(data) {
+  const details = {};
+  for (const name of Object.keys(data)) {
+    if (!DETAILS.has(name)) continue;
+    let value = data[name] instanceof Error ? data[name].message : data[name];
+    if (typeof value === 'string') {
+      if (ADDRESSES.has(name)) value = value.split(/[?#]/, 1)[0];
+      // JSON.parse() quotes a piece of what it could not read: Unexpected token 'p', "password=a"... is not valid JSON
+      value = value.replace(/, (?:\.{3})?".*"(?:\.{3})? is not valid JSON/s, ' is not valid JSON').slice(0, LONGEST_DETAIL);
+    } else if (typeof value !== 'number' && typeof value !== 'boolean') continue;
+    details[name] = value;
+  }
+  return Object.keys(details).length > 0 ? details : null;
+}
+
+/** What makes two errors of the same code different: their text, the address and the place they come from. */
 function errorFingerprint(data) {
   const cause = data.originalError || (data.error instanceof Error ? data.error : null);
   const text = cause ? cause.message : data.error;
   const stack = String((cause && cause.stack) || data.stack || '');
   const place = (stack.match(/^\s+at .*$/m) || [''])[0].trim();
-  return [data.message, text, place].join('\n').slice(0, 1000);
+  const address = String(data.path || '').split(/[?#]/, 1)[0].slice(0, 200);
+  return [address, data.message, text, place].join('\n').slice(0, 1000);
 }
 
 class MasterErrorLogger {
@@ -259,6 +301,8 @@ class MasterErrorLogger {
     if (data.route) entry.route = data.route;
     if (data.requestId) entry.requestId = data.requestId;
     if (data.errorId) entry.errorId = data.errorId;
+    const details = detailsOf(data);
+    if (details) entry.details = details;
     if (data.context && Object.keys(data.context).length > 0) entry.context = data.context;
 
     // Include stack once — prefer originalError.stack to avoid duplication
@@ -309,6 +353,10 @@ class MasterErrorLogger {
 
       if (entry.file) {
         stream.write(`  File: ${entry.file}${entry.line ? `:${entry.line}` : ''}\n`);
+      }
+
+      if (entry.details) {
+        stream.write(`  Details: ${JSON.stringify(entry.details)}\n`);
       }
 
       if (entry.stack && process.env.NODE_ENV !== 'production') {
@@ -426,6 +474,7 @@ function createSentryBackend(sentryInstance) {
           file: entry.file,
           line: entry.line,
           route: entry.route,
+          details: entry.details,
           context: entry.context,
           originalError: entry.originalError
         }

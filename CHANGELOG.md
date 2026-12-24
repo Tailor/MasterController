@@ -1,5 +1,24 @@
 # MasterController Changelog
 
+## 2.18.0 — the log says which one
+
+**Upgrade.** `npm install mastercontroller@^2.18.0`. Nothing to change in an app.
+
+197 of the framework's 276 log lines passed something that never reached the log: the path of a timeout, the type of a body
+that nobody reads, the name of an uploaded file, and 85 times the text of the error itself. An entry has them in `details` now,
+in the file, for Sentry and your own targets, and as a second line on the console, in production too:
+
+```
+[2026-12-23T20:30:00.000Z] [ERROR] MC_REQUEST_TIMEOUT: Request timeout exceeded
+  Details: {"path":"orders/7","method":"get","timeout":120000,"duration":120003}
+```
+
+- **Only fields of a fixed list are kept**, also in your own calls of `logger`; `error/README.md` has it. Ids of sessions, IP
+  addresses and what a visitor typed stay out, as before. An address is written without its query, and an error of
+  `JSON.parse()` without the piece of the body that it quotes. A text is cut after 500 characters.
+- **The same error at another address is another error.** It is no longer left out within the 5 seconds in which an error is
+  written once. The limit of 20 different ones per code stays.
+
 ## 2.17.0 — the newest packages
 
 **Upgrade.** `npm install mastercontroller@^2.17.0`. Most apps have nothing to change.
