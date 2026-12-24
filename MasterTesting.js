@@ -19,6 +19,18 @@ class TestResponse {
     header(name) { return this.headers.get(name); }
 }
 
+/** Names in small letters: 'Content-Type' of a test and 'content-type' from here are one header. */
+function mergeHeaders(...sets) {
+    const merged = {};
+    for (const set of sets) {
+        for (const [name, value] of set instanceof Headers ? set : Object.entries(set || {})) merged[name.toLowerCase()] = value;
+    }
+    return merged;
+}
+
+/** What fetch() sends as it is. Everything else is an object for JSON. */
+const isFetchBody = (body) => ArrayBuffer.isView(body) || [ArrayBuffer, URLSearchParams, FormData, Blob, ReadableStream].some((type) => body instanceof type);
+
 export class TestClient {
     constructor(baseUrl, { defaults = {}, jar = new Map(), closer = null } = {}) {
         this.baseUrl = baseUrl;
@@ -27,7 +39,7 @@ export class TestClient {
         this._closer = closer;
     }
     /** New client sharing the cookie jar with extra default headers. */
-    withHeaders(headers) { return new TestClient(this.baseUrl, { defaults: { ...this._defaults, ...headers }, jar: this._jar, closer: this._closer }); }
+    withHeaders(headers) { return new TestClient(this.baseUrl, { defaults: mergeHeaders(this._defaults, headers), jar: this._jar, closer: this._closer }); }
     withBearer(token) { return this.withHeaders({ authorization: `Bearer ${token}` }); }
     withCookie(name, value) { this._jar.set(name, value); return this; }
     get cookies() { return Object.fromEntries(this._jar); }
@@ -39,10 +51,10 @@ export class TestClient {
             const qs = Object.entries(query).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join('&');
             if (qs) url += (url.includes('?') ? '&' : '?') + qs;
         }
-        const h = { ...this._defaults, ...headers };
+        const h = mergeHeaders(this._defaults, headers);
         if (this._jar.size && !h.cookie) h.cookie = [...this._jar].map(([k, v]) => `${k}=${v}`).join('; ');
         let payload = body;
-        if (body !== undefined && body !== null && typeof body === 'object' && !Buffer.isBuffer(body) && !(body instanceof URLSearchParams)) {
+        if (body !== undefined && body !== null && typeof body === 'object' && !isFetchBody(body)) {
             payload = JSON.stringify(body);
             if (!h['content-type']) h['content-type'] = 'application/json';
         }
