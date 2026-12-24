@@ -344,7 +344,7 @@ export class OutputCache {
     capture(requestObject, policy) {
         if (!this.eligible(requestObject, policy)) return;
         const res = requestObject.response;
-        if (!res || res.__mcOutputCapture) return;
+        if (!res || res.__mcOutputCapture || res.destroyed) return;     // destroyed: the client has left
         res.__mcOutputCapture = true;
         const chunks = []; let size = 0; let tooBig = false, ended = false, packed = false;
         const origWriteHead = res.writeHead.bind(res), origWrite = res.write.bind(res), origEnd = res.end.bind(res);

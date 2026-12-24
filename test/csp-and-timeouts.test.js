@@ -118,7 +118,7 @@ test('onTimeout may reject with anything', async () => {
     process.on('unhandledRejection', note);
     const { client, port } = await boot((app) => {
         app.timeout.init({ globalTimeout: 1000, onTimeout: () => Promise.reject(null) });
-        app.timeout.init({ onTimeout: () => { throw undefined; } });
+        app.timeout.init({ onTimeout: () => { const nothing = undefined; throw nothing; } });
         app.pipeline.use(app.timeout.middleware());
         app.map.get('/', () => sleep(1200));
     });

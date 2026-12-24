@@ -90,7 +90,7 @@ test('this.logger writes a BigInt, a cycle of causes and what cannot be read, an
     log.error('failed', first);
     log.error('failed', { reason: first });
     log.info('broken', { fine: 1, get gone() { throw new Error('closed'); }, model: { toJSON() { throw new Error('no session'); } } });
-    log.info('broken as a whole', { toJSON() { throw null; } });
+    log.info('broken as a whole', { toJSON() { const nothing = null; throw nothing; } });
     log.info(Object.create(null));
 
     assert.equal(lines.length, 7);
