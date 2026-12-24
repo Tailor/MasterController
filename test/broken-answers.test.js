@@ -48,7 +48,7 @@ before(async () => {
     ({ client, port } = await boot((master) => {
         master.useApiVersioning();
         master.useRequestLocalization({ supportedCultures: ['en', 'de'], resources: { de: { hello: 'Hallo' }, en: { hello: 'Hello' } } });
-        master.pipeline.map('/broken-middleware', (branch) => branch.use(async (ctx) => { begin(ctx); throw new Error('the middleware failed'); }));
+        master.pipeline.map('/broken-middleware', (branch) => branch.use((ctx) => { begin(ctx); throw new Error('the middleware failed'); }));
         addController(master, 'answers', AnswersController, Object.fromEntries(
             Object.getOwnPropertyNames(AnswersController.prototype).filter((name) => name !== 'constructor').map((name) => [`/${name}`, name])));
     }));

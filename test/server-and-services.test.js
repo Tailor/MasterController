@@ -122,7 +122,7 @@ test('the routes of two components stay apart when the random names of both are 
 
 test('a periodic service with an interval of a month waits for it', async () => {
     let runs = 0;
-    const service = new PeriodicTimerService(new MasterControl(), { name: 'monthly', intervalMs: 30 * 24 * 60 * 60 * 1000, runOnStart: false, run: async () => { runs++; } });
+    const service = new PeriodicTimerService(new MasterControl(), { name: 'monthly', intervalMs: 30 * 24 * 60 * 60 * 1000, runOnStart: false, run: () => { runs++; } });
     await service.start();
     await sleep(50);
     await service.stop();

@@ -5,10 +5,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { boot, addController, send } from './helpers.js';
 
 class ItemsController {
-    show(obj) { const { query, formData, ...params } = obj.params; return this.returnJson({ params }); }
+    show(obj) { const { query: _query, formData: _formData, ...params } = obj.params; return this.returnJson({ params }); }
     options(obj) { obj.response.writeHead(200, { Allow: 'GET, PUT' }); obj.response.end('own'); }
 }
-const guard = (branch) => branch.use(async (ctx) => { ctx.response.writeHead(403); ctx.response.end('guard'); });
+const guard = (branch) => branch.use((ctx) => { ctx.response.writeHead(403); ctx.response.end('guard'); });
 const json = { accept: 'application/json' };
 
 test('an async route constraint that fails is answered with 500', async (t) => {
