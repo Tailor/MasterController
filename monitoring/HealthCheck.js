@@ -15,10 +15,12 @@
  */
 
 import os from 'node:os';
+import v8 from 'node:v8';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { logger } from '../error/MasterErrorLogger.js';
+import { logger, stringifyEntry } from '../error/MasterErrorLogger.js';
+import { toError } from '../error/MasterErrorHandler.js';
 import https from 'node:https';
 import http from 'node:http';
 
@@ -30,12 +32,16 @@ try {
   __pkgVersion = JSON.parse(fs.readFileSync(path.join(__pkgDir, 'package.json'), 'utf8')).version;
 } catch (_) { /* ignore */ }
 
+// What a check passes on may be anything, such as a BigInt
+const toJson = (value) => JSON.stringify(JSON.parse(stringifyEntry(value)), null, 2);
+
 class HealthCheck {
   constructor(options = {}) {
+    // An option that is undefined is one that was not given
+    options = Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
     this.options = {
       endpoint: options.endpoint || '/_health',
       includeDetails: options.includeDetails !== false,
-      customChecks: options.customChecks || [],
       timeout: options.timeout || 5000, // 5 seconds
       // v2.1.1: opt-in to expose the framework version. Prior versions
       // leaked it unconditionally, letting anyone with `curl` pin the
@@ -67,13 +73,37 @@ class HealthCheck {
   /**
    * Add custom health check function
    * @param {string} name - Name of the health check
-   * @param {Function} checkFn - Async function that returns { healthy: boolean, details?: any }
+   * @param {Function} checkFn - Async function that returns { healthy: boolean, details?: any }. It has failed
+   *   as well when it returns false or throws.
    */
   addCheck(name, checkFn) {
     if (typeof checkFn !== 'function') {
       throw new Error('Health check must be a function');
     }
     this.customHealthChecks.push({ name, checkFn });
+  }
+
+  /**
+   * v2.1.1: authorize gate. Answers 403 itself.
+   */
+  async _mayAsk(ctx) {
+    if (this.options.authorize) {
+      let allowed;
+      try { allowed = !!(await this.options.authorize(ctx)); } catch (_) { allowed = false; }
+      if (!allowed) {
+        ctx.response.statusCode = 403;
+        ctx.response.setHeader('Content-Type', 'application/json');
+        ctx.response.end(JSON.stringify({ error: 'Forbidden' }));
+        return false;
+      }
+    } else if (!this._loggedOpenAccessWarning) {
+      this._loggedOpenAccessWarning = true;
+      logger.warn({
+        code: 'MC_HEALTH_UNAUTHENTICATED',
+        message: 'Health endpoint is open to any client. Configure `authorize` to restrict scrapers.'
+      });
+    }
+    return true;
   }
 
   /**
@@ -91,23 +121,7 @@ class HealthCheck {
         return;
       }
 
-      // v2.1.1: authorize gate
-      if (self.options.authorize) {
-        let allowed;
-        try { allowed = !!self.options.authorize(ctx); } catch (_) { allowed = false; }
-        if (!allowed) {
-          ctx.response.statusCode = 403;
-          ctx.response.setHeader('Content-Type', 'application/json');
-          ctx.response.end(JSON.stringify({ error: 'Forbidden' }));
-          return;
-        }
-      } else if (!self._loggedOpenAccessWarning) {
-        self._loggedOpenAccessWarning = true;
-        logger.warn({
-          code: 'MC_HEALTH_UNAUTHENTICATED',
-          message: 'Health endpoint is open to any client. Configure `authorize` to restrict scrapers.'
-        });
-      }
+      if (!(await self._mayAsk(ctx))) return;
 
       // Log health check request
       logger.debug({
@@ -127,7 +141,7 @@ class HealthCheck {
         ctx.response.statusCode = health.status === 'healthy' ? 200 : 503;
 
         // Send response
-        ctx.response.end(JSON.stringify(health, null, 2));
+        ctx.response.end(toJson(health));
 
       } catch (error) {
         logger.error({
@@ -156,8 +170,9 @@ class HealthCheck {
    */
   async check() {
     // v2.1.1: serve from cache if within TTL. `cacheTtl: 0` disables.
+    // Not by the time of day: a clock that is set back would freeze the answer.
     if (this.options.cacheTtl > 0 && this._cachedResult
-        && (Date.now() - this._cachedAt) < this.options.cacheTtl) {
+        && (performance.now() - this._cachedAt) < this.options.cacheTtl) {
       return this._cachedResult;
     }
     const startTime = Date.now();
@@ -184,30 +199,35 @@ class HealthCheck {
       let allHealthy = true;
 
       for (const check of this.customHealthChecks) {
+        let timer;
         try {
           const result = await Promise.race([
             check.checkFn(),
-            new Promise((_, reject) =>
-              setTimeout(() => reject(new Error('Health check timeout')), this.options.timeout)
-            )
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error('Health check timeout')), this.options.timeout);
+            })
           ]);
 
-          customChecks[check.name] = result;
+          customChecks[check.name] = result && typeof result === 'object' ? result : { healthy: result !== false };
 
-          if (result.healthy === false) {
+          if (customChecks[check.name].healthy === false) {
             allHealthy = false;
           }
         } catch (error) {
           customChecks[check.name] = {
             healthy: false,
-            error: error.message
+            error: toError(error).message
           };
           allHealthy = false;
+        } finally {
+          clearTimeout(timer); // it would keep the process alive
         }
       }
 
-      // Memory health check (fail if >90% memory used)
-      const memoryUsagePercent = (memory.heapUsed / memory.heapTotal) * 100;
+      // Memory health check (fail if >90% memory used). heapTotal is what V8 has taken so far, and it is
+      // nearly always almost full: V8 takes more when it needs it, up to heap_size_limit.
+      const heapLimit = v8.getHeapStatistics().heap_size_limit;
+      const memoryUsagePercent = (memory.heapUsed / heapLimit) * 100;
       const memoryHealthy = memoryUsagePercent < 90;
 
       if (!memoryHealthy) {
@@ -217,7 +237,7 @@ class HealthCheck {
           message: 'Memory usage critically high',
           memoryUsagePercent: memoryUsagePercent.toFixed(2),
           heapUsed: memory.heapUsed,
-          heapTotal: memory.heapTotal
+          heapLimit
         });
       }
 
@@ -240,6 +260,7 @@ class HealthCheck {
         response.memory = {
           heapUsed: memory.heapUsed,
           heapTotal: memory.heapTotal,
+          heapLimit,
           rss: memory.rss,
           external: memory.external,
           usagePercent: memoryUsagePercent.toFixed(2)
@@ -260,7 +281,7 @@ class HealthCheck {
       // Populate cache for subsequent scrapes.
       if (this.options.cacheTtl > 0) {
         this._cachedResult = response;
-        this._cachedAt = Date.now();
+        this._cachedAt = performance.now();
       }
       return response;
 
@@ -295,13 +316,15 @@ class HealthCheck {
         return;
       }
 
+      if (!(await self._mayAsk({ request: req, response: res }))) return;
+
       try {
         const health = await self.check();
 
         res.setHeader('Content-Type', 'application/json');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.statusCode = health.status === 'healthy' ? 200 : 503;
-        res.end(JSON.stringify(health, null, 2));
+        res.end(toJson(health));
 
       } catch (error) {
         res.statusCode = 503;
@@ -381,6 +404,7 @@ function createAPIHealthCheck(apiUrl) {
       return new Promise((resolve) => {
         const client = apiUrl.startsWith('https') ? https : http;
         const req = client.get(apiUrl, (res) => {
+          res.resume(); // an answer that nobody reads keeps its connection
           resolve({
             healthy: res.statusCode >= 200 && res.statusCode < 300,
             details: { statusCode: res.statusCode }

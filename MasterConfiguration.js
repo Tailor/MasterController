@@ -23,19 +23,39 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { logger } from './error/MasterErrorLogger.js';
 
-// How often to look for a watched file that has been taken away
-const MISSING_FILE_INTERVAL_MS = 250;
+// How often to look at the files with reloadOnChange
+const WATCH_INTERVAL_MS = 250;
+
+/** Differs when a file has changed, was taken away or is another one. */
+function stateOf(file) {
+    const stats = fs.statSync(file, { throwIfNoEntry: false });
+    return stats ? [stats.mtimeMs, stats.size, stats.ino].join() : 'missing';
+}
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isIndex = (key) => /^(0|[1-9]\d{0,5})$/.test(key);
+
+/** `Cors__Origins__1=…` is about one element of a list: { 1: '…' } on ['a', 'b'] */
+const isPartOfList = (list, v) => Array.isArray(list) && isPlainObject(v) && Object.keys(v).length > 0 && Object.keys(v).every(isIndex);
+function mergeList(list, parts) {
+    const out = [...list];
+    for (const [index, v] of Object.entries(parts)) out[index] = mergeValue(out[index], v);
+    return out;
+}
+function mergeValue(a, b) {
+    if (isPartOfList(a, b)) return mergeList(a, b);
+    return isPlainObject(a) && isPlainObject(b) ? deepMerge(a, b) : b;
+}
 
 /** Deep-merge b into a (objects merged, everything else replaced). */
 function deepMerge(a, b) {
     const out = isPlainObject(a) ? { ...a } : {};
     for (const [k, v] of Object.entries(b || {})) {
         const existingKey = Object.keys(out).find(x => x.toLowerCase() === k.toLowerCase()) ?? k;
-        out[existingKey] = (isPlainObject(v) && isPlainObject(out[existingKey])) ? deepMerge(out[existingKey], v) : v;
+        out[existingKey] = mergeValue(out[existingKey], v);
     }
     return out;
 }
@@ -60,6 +80,7 @@ function getPath(obj, key) {
     const parts = String(key).split(':').filter(Boolean);
     let cur = obj;
     for (const raw of parts) {
+        if (Array.isArray(cur) && isIndex(raw)) { cur = cur[raw]; continue; }
         if (!isPlainObject(cur)) return undefined;
         const existing = Object.keys(cur).find(x => x.toLowerCase() === raw.toLowerCase());
         if (existing === undefined) return undefined;
@@ -68,12 +89,15 @@ function getPath(obj, key) {
     return cur;
 }
 
-/** Coerce "true"/"false"/numbers from env vars / command line (strings stay strings otherwise). */
+/**
+ * Coerce "true"/"false"/numbers from env vars / command line (strings stay strings otherwise).
+ * "01234" is no number: it is a postcode, a phone number or a password, and would lose its zero.
+ */
 function coerceScalar(v) {
     if (typeof v !== 'string') return v;
     const t = v.trim();
     if (/^(true|false)$/i.test(t)) return t.toLowerCase() === 'true';
-    if (/^-?\d+(\.\d+)?$/.test(t) && t.length < 16) return Number(t);
+    if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(t) && t.length < 16) return Number(t);
     return v;
 }
 
@@ -136,6 +160,11 @@ export class ConfigurationRoot {
     /** (Re)load every source in order. Safe to call again (e.g. after root/environment change). */
     build() {
         let data = {};
+        // Before anything is read: what changes after this is seen by the next look
+        for (const src of this._sources.filter((one) => one.path && one.reloadOnChange)) {
+            src.state = stateOf(src.path);
+            src.seen ||= src.state !== 'missing';
+        }
         for (const src of this._sources) {
             let part;
             try { part = src.good = src.load(src.good) || {}; }
@@ -193,20 +222,12 @@ export class ConfigurationRoot {
                 logger.error({ code: 'MC_CONFIG_SOURCE_FAILED', message: `${err.message}. The last good configuration stays in use.` });
             }
         };
-        for (const src of this._sources) {
-            if (src.kind !== 'json' || !src.reloadOnChange) continue;
-            let watcher;
-            try { watcher = fs.watch(src.path, { persistent: false }, changed); src.seen = true; }
-            catch (err) {
-                // It was never there, or this platform has no fs.watch
-                if (err.code !== 'ENOENT' || !src.seen) continue;
-                // It was taken away: look for it until it is back and has something in it
-                const timer = setInterval(() => { if (fs.statSync(src.path, { throwIfNoEntry: false })?.size) changed(); }, MISSING_FILE_INTERVAL_MS);
-                timer.unref();
-                watcher = { close: () => clearInterval(timer) };
-            }
-            this._watchers.push(watcher);
-        }
+        const watched = this._sources.filter((src) => src.kind === 'json' && src.reloadOnChange && src.seen);
+        if (!watched.length) return;
+        // Not with fs.watch(): it says nothing of a change that comes before it has begun, and is blind on some disks
+        const timer = setInterval(() => { if (watched.some((src) => stateOf(src.path) !== src.state)) changed(); }, WATCH_INTERVAL_MS);
+        timer.unref();
+        this._watchers.push({ close: () => clearInterval(timer) });
     }
     close() { for (const w of this._watchers) { try { w.close(); } catch (_) { /* ignore */ } } this._watchers = []; }
 
@@ -217,8 +238,8 @@ export class ConfigurationRoot {
             if (hadValues || !optional) throw new Error(`Configuration file not found: ${file}`);
             return {};
         }
-        const text = fs.readFileSync(file, 'utf8');
-        if (!text.trim()) {
+        const text = fs.readFileSync(file, 'utf8').trim();   // also the byte order mark, which JSON.parse() refuses
+        if (!text) {
             if (hadValues) throw new Error(`Configuration file ${file} is empty`);
             return {};
         }
@@ -271,6 +292,8 @@ export class OptionsManager {
         this._validate = validateFn || null;
         this._defs = new Map();       // name -> { section, schema, defaults, validate, postConfigure }
         this._values = new Map();
+        this._used = new Set();       // names that somebody has asked for: they are checked again after a change
+        this._version = 0;            // counts the changes of the configuration
         this._listeners = new Map();  // name -> Set(cb)
         if (configuration && typeof configuration.onChange === 'function') {
             configuration.onChange(() => { this._invalidateAll(); });
@@ -294,7 +317,13 @@ export class OptionsManager {
         if (this._values.has(name)) return this._values.get(name);
         const def = this._defs.get(name);
         if (!def) throw new Error(`options: '${name}' is not configured (call master.options.configure('${name}', {...}))`);
-        let value = this._configuration ? this._configuration.bind(def.section, def.defaults) : { ...def.defaults };
+        this._used.add(name);
+        const version = this._version;
+        const read = () => (this._configuration ? this._configuration.bind(def.section, def.defaults) : { ...def.defaults });
+        // What was read before a change of these options is not their value any more
+        const isOutdated = () => this._defs.get(name) !== def || (version !== this._version && !isDeepStrictEqual(read(), before));
+        const before = read();
+        let value = read();
         const errors = [];
         if (def.schema && this._validate) {
             const r = await this._validate(value, def.schema, { allowUnknown: true });
@@ -307,12 +336,14 @@ export class OptionsManager {
             else if (typeof r === 'string' && r) errors.push(r);
             else if (Array.isArray(r)) errors.push(...r.filter(Boolean));
         }
+        if (isOutdated()) return this.getAsync(name);
         if (errors.length) {
             const err = new Error(`Options validation failed for '${name}':\n  - ${errors.join('\n  - ')}`);
             err.code = 'MC_OPTIONS_INVALID'; err.options = name; err.errors = errors;
             throw err;
         }
         if (typeof def.postConfigure === 'function') value = (await def.postConfigure(value)) || value;
+        if (isOutdated()) return this.getAsync(name);
         Object.freeze(value);
         this._values.set(name, value);
         return value;
@@ -345,12 +376,14 @@ export class OptionsManager {
     /** IOptionsMonitor.OnChange: called with the new value after a configuration reload. */
     onChange(name, cb) { if (!this._listeners.has(name)) this._listeners.set(name, new Set()); this._listeners.get(name).add(cb); return () => this._listeners.get(name).delete(cb); }
     _invalidateAll() {
-        const names = [...this._values.keys()];
+        const version = ++this._version;
         this._values.clear();
-        for (const name of names) {
-            const cbs = this._listeners.get(name);
-            if (!cbs || !cbs.size) { this.getAsync(name).catch(() => { /* surfaces on next get */ }); continue; }
-            this.getAsync(name).then((v) => { for (const cb of cbs) { try { cb(v, name); } catch (_) { /* ignore */ } } }).catch(() => { /* keep previous */ });
+        // Also those that were invalid until now: with this change they may be right again
+        for (const name of this._used) {
+            this.getAsync(name).then((v) => {
+                if (version !== this._version) return;     // there was another change, which tells the listeners itself
+                for (const cb of this._listeners.get(name) || []) { try { cb(v, name); } catch (_) { /* ignore */ } }
+            }).catch(() => { /* surfaces on next get */ });
         }
     }
 }

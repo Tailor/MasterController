@@ -60,9 +60,7 @@ class LRUCache {
    */
   set(key, value, ttl = null) {
     // Remove if already exists
-    if (this.cache.has(key)) {
-      this.accessOrder = this.accessOrder.filter(k => k !== key);
-    }
+    if (this.cache.has(key)) this.delete(key);
 
     // Evict if at capacity
     if (this.cache.size >= this.maxSize) {
@@ -84,7 +82,8 @@ class LRUCache {
    * Check if key exists
    */
   has(key) {
-    return this.get(key) !== null;
+    this.get(key); // removes it when its time is over
+    return this.cache.has(key); // null is a value
   }
 
   /**
@@ -186,9 +185,8 @@ class MasterCache {
   cacheRender(componentName, props, html) {
     if (!this.enabled) return;
 
-    // Create cache key from component name and props
-    const propsKey = JSON.stringify(props || {});
-    const key = `render:${componentName}:${this.hashString(propsKey)}`;
+    // The key has the props themselves: two of them may have the same hash
+    const key = `render:${componentName}:${JSON.stringify(props || {})}`;
 
     this.renderCache.set(key, html);
 
@@ -205,10 +203,7 @@ class MasterCache {
   getCachedRender(componentName, props) {
     if (!this.enabled) return null;
 
-    const propsKey = JSON.stringify(props || {});
-    const key = `render:${componentName}:${this.hashString(propsKey)}`;
-
-    return this.renderCache.get(key);
+    return this.renderCache.get(`render:${componentName}:${JSON.stringify(props || {})}`);
   }
 
   /**
@@ -391,7 +386,7 @@ setInterval(() => {
     message: 'Cache cleanup running',
     stats
   });
-}, 300000);
+}, 300000).unref(); // the import alone must not keep a process alive
 
 export { MasterCache,
   LRUCache,

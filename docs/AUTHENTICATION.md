@@ -36,7 +36,7 @@ master.auth.addCookie('cookie', {
 });
 master.auth.setDefaultScheme('bearer');     // DefaultAuthenticateScheme (the first one you add, unless you set it)
 
-master.auth.addPolicy('AdminOnly', { roles: ['admin'] });                          // any of the roles
+master.auth.addPolicy('AdminOnly', { roles: ['admin'] });                          // any of the roles. An empty list lets nobody in
 master.auth.addPolicy('Verified', { claims: { email_verified: true } });           // all claims must match. true: the claim is there and not false; other values are compared as text
 master.auth.addPolicy('Senior', (user, requestObject) => Number(user.findFirst('level')) >= 5);
 ```
@@ -57,7 +57,7 @@ router.route('/me', 'account#me', 'get', { authorize: { schemes: ['bearer', 'coo
 | Option | Default | Meaning |
 |---|---|---|
 | `secret` | — | HMAC secret, at least 32 characters. |
-| `publicKey`, `privateKey` | — | For RS256, ES256 and so on. `privateKey` is needed only to issue tokens. |
+| `publicKey`, `privateKey` | — | For RS256, ES256 and so on, named in `algorithm`. `privateKey` is needed only to issue tokens. An HS* token is only ever checked with `secret`. |
 | `keyResolver` | — | A function that gives the key for a token, for example one of several key ids. |
 | `algorithm` (or a list in `algorithms`) | `HS256` | The only algorithms that are accepted. |
 | `issuer`, `audience` | — | Checked when you set them, and written into the tokens you issue. |
@@ -72,7 +72,7 @@ router.route('/me', 'account#me', 'get', { authorize: { schemes: ['bearer', 'coo
 | Option | Default | Meaning |
 |---|---|---|
 | `secret` | — | Required. A string, or a list for rotation. Each at least 32 characters. |
-| `cookieName` | `mc_auth` | |
+| `cookieName` | `mc_auth` | Give each cookie scheme its own. A cookie of one scheme does not sign in with another one. |
 | `maxAgeMs` | 14 days | Life of a sign-in. |
 | `slidingExpiration` | `true` | A new cookie with the full life is sent when less than half of `maxAgeMs` is left. |
 | `httpOnly`, `sameSite`, `path`, `domain` | `true`, `'lax'`, `'/'`, — | Cookie attributes. |
@@ -139,7 +139,7 @@ export default class SessionController {
 
 - `this.db` is a service your app registered (`master.addScoped('db', AppContext)`); replace it with your own lookup.
 - `signIn(…, { scheme: 'cookie', isPersistent: false })` gives a cookie of at most 24 hours, and `maxAgeMs` sets another
-  life for this one sign-in. While it is used it is renewed for the same time again. Set `slidingExpiration: false` on the scheme when a sign-in must end after its time in any case.
+  life for this one sign-in. With both, the shorter one counts. While it is used it is renewed for the same time again. Set `slidingExpiration: false` on the scheme when a sign-in must end after its time in any case.
 - `signOut()` removes the cookie from the browser. The server keeps no list of sign-ins, so a copy of the cookie, or a
   JWT, stays valid until it expires. Use a short `expiresIn`, or check a value of your own in a policy, when you need to
   end a sign-in at once.

@@ -112,7 +112,7 @@ The log entry has the same `errorId`. `master.pipeline.useError()` answers such 
 
 ## Errors outside of a request
 
-`setupServer()` installs handlers for the whole process:
+The import of `mastercontroller` installs handlers for the whole process:
 
 | | What happens |
 |---|---|
@@ -122,7 +122,7 @@ The log entry has the same `errorId`. `master.pipeline.useError()` answers such 
 
 `master.exitOnUncaughtException = false`, set before `setupServer()`, keeps the process alive. Do that only if you know why: after an uncaught exception nobody knows in which state the app is.
 
-Do not call `setupGlobalErrorHandlers()` yourself. Every entry would be written twice.
+Something else than an `Error` may be thrown, such as a text or `null`. The entry then says what it was; of an object only the names of its fields.
 
 ## The log
 
@@ -166,7 +166,7 @@ Entries go to the console and as one JSON object per line to a file:
 |---|---|---|
 | File | `log/mastercontroller.log` in the folder the app was started in | `MC_LOG_FILE` |
 | Share of entries to keep | `1` | `MC_LOG_SAMPLE_RATE`, `0` to `1`. It also drops errors. |
-| Lowest level | `INFO`; with `NODE_ENV=production` `WARN` | `NODE_ENV` |
+| Lowest level | `DEBUG`; with `NODE_ENV=production` `WARN` | `NODE_ENV` |
 | Size of the file | 10 MB, then a new one; five old ones are kept | — |
 
 The environment variables are read when the module is loaded: set them before the app starts, not in its code.
@@ -263,7 +263,7 @@ the error. `render404Page(path, suggestions)` and `render500Page(error, path, st
 
 | Export | What it does |
 |---|---|
-| `readFileWithinRoot(fs, path, root)` | Reads a file only if it is inside `root` and not a symbolic link. Answers `{ success, content, error }`. |
+| `readFileWithinRoot(fs, path, root)` | Reads a file only if it is inside `root` and not a symbolic link. A linked folder on the way must lead to a place inside of `root`. Answers `{ success, content, error }`. |
 | `requestLoggerMiddleware()` | One entry when a request starts, with its parameters. The log of requests in [LOGGING.md](../docs/LOGGING.md) is more useful. |
 | `performanceTracker` | `getStats()` answers `{ activeRequests, requests }`: the actions running now. |
 | `errorHandlerMiddleware`, `wrapController`, `notFoundMiddleware`, `setupGlobalErrorHandlers` | Used by the framework. |
@@ -282,6 +282,7 @@ Codes that you find in the log or in an answer:
 | `MC_ERR_ROUTE_NOT_FOUND` | No route for this path and method. `404`. |
 | `MC_ERR_UNCAUGHT_EXCEPTION`, `MC_ERR_UNHANDLED_REJECTION` | [Errors outside of a request](#errors-outside-of-a-request) |
 | `MC_ERR_INVALID_REDIRECT` | `redirectTo()` got an address that it refuses. |
+| `MC_SCOPE_CLOSE_FAILED` | The `close()` of a scoped service failed. The answer was sent already, and the other services are closed all the same. |
 | `MC_WARN_SLOW_REQUEST` | An action took longer than a second. |
 | `MC_REQUEST_TIMEOUT` | [Request timeout](../docs/timeout-and-error-handling.md#request-timeouts). `504`. |
 | `MC_SECURITY_…` | [Security](../security/README.md#log-codes) |
@@ -300,5 +301,3 @@ Codes that you find in the log or in an answer:
 **A request gets no answer at all.** The action ended without sending anything. An action must call a method such as `this.ok()`, `this.returnView()` or `this.redirectTo()`.
 
 **An error in a callback stops the whole app.** An exception inside of `setTimeout`, an event listener or a callback of an old library belongs to no request. Use `async` functions and `await`, or catch it there.
-
-**Two `Uncaught Exception` entries for one error.** `setupGlobalErrorHandlers()` is called by your code as well.

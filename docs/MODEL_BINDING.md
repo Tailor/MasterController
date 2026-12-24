@@ -41,13 +41,14 @@ A bare schema (no `body`/`query`/… keys) binds the body for POST/PUT/PATCH and
 
 ## Rules
 
-`type`: `string` (default) | `number` | `integer` | `boolean` | `email` | `url` | `uuid` | `date` | `datetime` | `array` | `object` | `any`. Shorthands: `'integer!'` (required), a function (`custom`). Coercion from query/route/form strings is on by default (`coerce: false` to disable); strings are trimmed (`trim: false`). `enum`, `min`/`max` (numbers, dates), `minLength`/`maxLength` (strings, arrays), `pattern`, `items` (array element rule), `properties` (nested object schema), `default` (value or function), `nullable`, `custom(value, model, field) → string | false | null | Promise`. JSON-Schema-like `{ type: 'object', properties, required: [], additionalProperties }` is accepted too.
+`type`: `string` (default) | `number` | `integer` | `boolean` | `email` | `url` | `uuid` | `date` | `datetime` | `array` | `object` | `any`. Shorthands: `'integer!'` (required), a function (`custom`). Coercion from query/route/form strings is on by default (`coerce: false` to disable); strings are trimmed (`trim: false`). `enum`, `min`/`max` (numbers, dates), `minLength`/`maxLength` (strings, arrays), `pattern`, `items` (array element rule), `properties` (nested object schema), `default` (value or function), `nullable`, `custom(value, model, field) → string | false | null | Promise`. JSON-Schema-like `{ type: 'object', properties, required: [], additionalProperties }` is accepted too. There `required` names the fields of that object.
 
 What arrives in the model:
 
 - fields that the schema does not name are left out. Keep them with `__allowUnknown: true` in the schema;
 - `email` is trimmed and written in lower case;
-- `date` and `datetime` become `Date` objects;
+- `date` and `datetime` become `Date` objects. A day that does not exist, such as `2026-02-31`, is refused;
+- `integer` is refused above 9007199254740991, where JavaScript would change it. Take a longer id as `string`;
 - `array` accepts `'a,b'` from a query or a form and makes `['a', 'b']` of it.
 
 Limits on the size of a body are set for the whole app: `master.request.init({ maxJsonSize })`, see

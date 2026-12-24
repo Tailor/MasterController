@@ -14,7 +14,10 @@
  */
 
 import { logger } from './error/MasterErrorLogger.js';
+import { forgetPreparedAnswer } from './error/MasterBackendErrorHandler.js';
+import { toError } from './error/MasterErrorHandler.js';
 import { requestIdOf } from './MasterLogging.js';
+import { pathFits } from './MasterPipeline.js';
 
 // Configuration Constants
 const TIMEOUT_CONFIG = {
@@ -46,6 +49,7 @@ class MasterTimeout {
         this.metrics = {
             totalRequests: 0,
             totalTimeouts: 0,
+            endedRequests: 0,
             peakConcurrent: 0,
             totalDuration: 0,
             loadShedded: 0
@@ -337,6 +341,7 @@ class MasterTimeout {
             // Update metrics
             const duration = Date.now() - tracked.startTime;
             this.metrics.totalDuration += duration;
+            this.metrics.endedRequests++;
 
             this.activeRequests.delete(key);
             return true;
@@ -393,6 +398,7 @@ class MasterTimeout {
         // Send timeout response if not already sent
         try {
             if (ctx.response && !ctx.response.headersSent) {
+                forgetPreparedAnswer(ctx.response);
                 ctx.response.statusCode = HTTP_STATUS.GATEWAY_TIMEOUT;
                 ctx.response.setHeader('Content-Type', 'application/json');
                 ctx.response.end(JSON.stringify({
@@ -458,7 +464,7 @@ class MasterTimeout {
                         logger.error({
                             code: 'MC_TIMEOUT_HANDLER_ERROR',
                             message: 'Timeout handler promise rejected',
-                            error: err.message
+                            error: toError(err).message
                         });
                     });
             } else {
@@ -471,7 +477,7 @@ class MasterTimeout {
             logger.error({
                 code: 'MC_TIMEOUT_HANDLER_ERROR',
                 message: 'Timeout handler threw error',
-                error: err.message
+                error: toError(err).message
             });
         }
     }
@@ -658,8 +664,8 @@ class MasterTimeout {
                     ? (this.metrics.totalTimeouts / this.metrics.totalRequests * 100).toFixed(2) + '%'
                     : '0%',
                 peakConcurrent: this.metrics.peakConcurrent,
-                averageResponseTime: this.metrics.totalRequests > 0
-                    ? Math.round(this.metrics.totalDuration / this.metrics.totalRequests)
+                averageResponseTime: this.metrics.endedRequests > 0
+                    ? Math.round(this.metrics.totalDuration / this.metrics.endedRequests)
                     : 0
             },
 
@@ -683,9 +689,9 @@ class MasterTimeout {
      */
     _pathMatches(path, pattern) {
         if (typeof pattern === 'string') {
-            // Normalize paths (remove leading/trailing slashes)
-            const normalizedPath = '/' + path.replace(/^\/|\/$/g, '');
-            const normalizedPattern = '/' + pattern.replace(/^\/|\/$/g, '');
+            // Normalize paths (remove leading/trailing slashes). The path of a request has no capitals.
+            const normalizedPath = '/' + path.replace(/^\/|\/$/g, '').toLowerCase();
+            const normalizedPattern = '/' + pattern.replace(/^\/|\/$/g, '').toLowerCase();
 
             // Exact match
             if (normalizedPath === normalizedPattern) {
@@ -712,7 +718,7 @@ class MasterTimeout {
         }
 
         if (pattern instanceof RegExp) {
-            return pattern.test(path);
+            return pathFits(pattern, path);
         }
 
         return false;

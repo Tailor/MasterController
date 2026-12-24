@@ -10,8 +10,8 @@
  *
  * Usage:
  *
- *   const Redis = require('ioredis');
- *   const { RedisSessionStore } = require('./security/adapters/RedisSessionStore');
+ *   import Redis from 'ioredis';
+ *   import { RedisSessionStore } from 'mastercontroller/security/adapters/RedisSessionStore.js';
  *
  *   const redis = new Redis({
  *     host: 'localhost',
@@ -25,8 +25,10 @@
  *     ttl: 86400 // 24 hours
  *   });
  *
- *   // Replace default session storage
- *   master.session.setStore(sessionStore);
+ *   await sessionStore.set(id, { userId: 7 });
+ *   const data = await sessionStore.get(id);      // null when there is none
+ *
+ * master.session keeps its sessions in the process and cannot use this store.
  *
  * Features:
  * - Session sharing across multiple app instances
@@ -45,18 +47,19 @@ class RedisSessionStore {
     }
 
     this.redis = redisClient;
+    // An option that is undefined has its default
     this.options = {
-      prefix: options.prefix || 'mastercontroller:session:',
-      ttl: options.ttl || 86400, // 24 hours default
-      scanCount: options.scanCount || 100,
-      enableLocking: options.enableLocking !== false, // Session locking enabled by default
-      lockTimeout: options.lockTimeout || 10000, // 10 seconds
-      serializer: options.serializer || JSON,
-      ...options
+      ...options,
+      prefix: options.prefix ?? 'mastercontroller:session:',
+      ttl: options.ttl ?? 86400, // 24 hours default
+      scanCount: options.scanCount ?? 100,
+      enableLocking: options.enableLocking ?? true, // Session locking enabled by default
+      lockTimeout: options.lockTimeout ?? 10000, // 10 seconds
+      serializer: options.serializer ?? JSON
     };
 
-    // Track connection status
-    this.connected = false;
+    // Track connection status. The client may have connected before it came here.
+    this.connected = redisClient.status === 'ready' || redisClient.status === 'connect';
 
     // Setup Redis event handlers
     this._setupEventHandlers();
@@ -371,7 +374,7 @@ class RedisSessionStore {
         cursor = newCursor;
 
         // Filter out lock keys
-        const sessionKeys = keys.filter(k => !k.includes(':lock:'));
+        const sessionKeys = keys.filter(k => !k.startsWith(this._getLockKey('')));
 
         for (const key of sessionKeys) {
           const sessionId = key.replace(this.options.prefix, '');

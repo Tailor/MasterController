@@ -90,7 +90,7 @@ class CSPConfig {
     // Merge custom directives with preset. Lists are copied: addSource() on this object must not change the preset.
     this.directives = {};
     for (const [directive, sources] of Object.entries({ ...preset, ...options.directives })) {
-      this.directives[directive] = Array.isArray(sources) ? [...sources] : sources;
+      this.setDirective(directive, sources);
     }
   }
 
@@ -99,10 +99,8 @@ class CSPConfig {
    */
   middleware() {
     return (req, res, next) => {
-      if (!this.enabled) {
-        if (typeof next === 'function') next();
-        return;
-      }
+      // next() is given back, so that a pipeline around this waits for the request and hears of its errors
+      if (!this.enabled) return typeof next === 'function' ? next() : undefined;
 
       if (this.useNonce) req.cspNonce = this._generateNonce();
 
@@ -114,7 +112,7 @@ class CSPConfig {
       res.setHeader(headerName, headerValue);
 
       // The rest of this request, and only it, sees this nonce through getNonce()
-      if (typeof next === 'function') requestNonce.run(req.cspNonce, next);
+      if (typeof next === 'function') return requestNonce.run(req.cspNonce, next);
     };
   }
 
@@ -195,7 +193,7 @@ class CSPConfig {
    * Set entire directive
    */
   setDirective(directive, sources) {
-    this.directives[directive] = Array.isArray(sources) ? sources : [sources];
+    this.directives[directive] = Array.isArray(sources) ? [...sources] : sources ? [sources] : [];
   }
 
   /**

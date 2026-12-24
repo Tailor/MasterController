@@ -107,6 +107,7 @@ const unb64u = (s) => Buffer.from(String(s), 'base64url');
 /** '15m' | '2h' | '7d' | '30s' | number(seconds) -> seconds */
 export function parseDuration(v) {
     if (v === undefined || v === null) return undefined;
+    if (Number.isNaN(v)) throw new TypeError("Invalid duration 'NaN' (use seconds or '30s' | '15m' | '2h' | '7d')");   // a token without an end
     if (typeof v === 'number') return v;
     const m = String(v).trim().match(/^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d|w)?$/i);
     if (!m) throw new TypeError(`Invalid duration '${v}' (use seconds or '30s' | '15m' | '2h' | '7d')`);
@@ -191,9 +192,11 @@ export const jwt = {
         if (!valid) throw new JwtError('bad_signature', 'JWT: invalid signature');
         const now = Math.floor(Date.now() / 1000);
         const tol = opts.clockToleranceSec === undefined ? 60 : opts.clockToleranceSec;
-        if (!opts.ignoreExpiration && typeof payload.exp === 'number' && now > payload.exp + tol) throw new JwtError('expired', 'JWT: token expired');
-        if (typeof payload.nbf === 'number' && now + tol < payload.nbf) throw new JwtError('not_active', 'JWT: token not yet valid');
-        if (opts.maxAgeSec && typeof payload.iat === 'number' && now > payload.iat + opts.maxAgeSec + tol) throw new JwtError('expired', 'JWT: token too old');
+        // A time that is there and is no number (a text, a Date) must not count as "no limit"
+        const unreadable = (time) => time !== undefined && time !== null && typeof time !== 'number';
+        if (!opts.ignoreExpiration && (unreadable(payload.exp) || now > (payload.exp ?? Infinity) + tol)) throw new JwtError('expired', 'JWT: token expired');
+        if (unreadable(payload.nbf) || now + tol < payload.nbf) throw new JwtError('not_active', 'JWT: token not yet valid');
+        if (opts.maxAgeSec && !(now <= payload.iat + opts.maxAgeSec + tol)) throw new JwtError('expired', 'JWT: token too old');
         if (opts.issuer) {
             const ok = [].concat(opts.issuer).includes(payload.iss);
             if (!ok) throw new JwtError('bad_issuer', 'JWT: issuer mismatch');
@@ -283,11 +286,11 @@ export class AuthenticationService {
             scheme.algorithms = scheme.algorithms || [scheme.algorithm];
             if (!scheme.secret && !scheme.publicKey && !scheme.keyResolver) throw new TypeError(`auth.addJwtBearer('${name}'): provide secret (HS*), publicKey (RS*/PS*/ES*) or keyResolver`);
             if (scheme.secret && typeof scheme.secret === 'string' && scheme.secret.length < 32) throw new TypeError(`auth.addJwtBearer('${name}'): secret must be at least 32 characters`);
-            scheme.header = scheme.header || 'authorization';
+            scheme.header = (scheme.header || 'authorization').toLowerCase();   // Node.js gives the names of headers in lower case
             scheme.clockToleranceSec = scheme.clockToleranceSec === undefined ? 60 : scheme.clockToleranceSec;
         }
         if (type === 'cookie') {
-            if (!scheme.secret) throw new TypeError(`auth.addCookie('${name}'): a signing secret is required (string or [current, ...previous] for rotation)`);
+            if (!scheme.secret || scheme.secret.length === 0) throw new TypeError(`auth.addCookie('${name}'): a signing secret is required (string or [current, ...previous] for rotation)`);
             for (const s of [].concat(scheme.secret)) if (typeof s !== 'string' || s.length < 32) throw new TypeError(`auth.addCookie('${name}'): secrets must be at least 32 characters`);
             scheme.cookieName = scheme.cookieName || 'mc_auth';
             scheme.maxAgeMs = scheme.maxAgeMs || 14 * 24 * 3600 * 1000;        // ASP.NET default ExpireTimeSpan = 14 days
@@ -369,7 +372,9 @@ export class AuthenticationService {
                     return principal;
                 }
             } catch (err) {
-                requestObject.__authFailures.push({ scheme: name, code: err && err.code, message: err && err.message });
+                // Only a JwtError is about the token. The text of another error may say how the app works inside.
+                const message = err instanceof JwtError ? err.message : 'invalid token';
+                requestObject.__authFailures.push({ scheme: name, code: err && err.code, message });
                 logger.info({ code: 'MC_AUTH_FAILED', scheme: name, reason: err && (err.code || err.message) });
             }
         }
@@ -384,13 +389,14 @@ export class AuthenticationService {
         const req = requestObject.request || {};
         if (scheme.type === 'custom') {
             const result = await scheme.authenticate(requestObject, this);
+            // master.auth.anonymous() is nobody. A principal with claims gets the name of the scheme.
+            if (result instanceof ClaimsPrincipal && !result.isAuthenticated && result.claims.length === 0) return null;
             return result ? ClaimsPrincipal.from(result, scheme.name) : null;
         }
         if (scheme.type === 'bearer') {
             const token = this._bearerToken(scheme, req, requestObject);
             if (!token) return null;
-            const key = scheme.keyResolver || scheme.publicKey || scheme.secret;
-            const payload = jwt.verify(token, key, { algorithms: scheme.algorithms, issuer: scheme.issuer, audience: scheme.audience, clockToleranceSec: scheme.clockToleranceSec });
+            const payload = jwt.verify(token, this._verifyKey(scheme), { algorithms: scheme.algorithms, issuer: scheme.issuer, audience: scheme.audience, clockToleranceSec: scheme.clockToleranceSec });
             let principal = ClaimsPrincipal.from(payload, scheme.name);
             if (typeof scheme.onAuthenticated === 'function') {
                 const replaced = await scheme.onAuthenticated(principal, payload, requestObject);
@@ -404,6 +410,7 @@ export class AuthenticationService {
             if (!raw) return null;
             const data = this._openCookie(scheme, raw);
             if (!data) throw new JwtError('bad_signature', 'auth cookie: invalid signature');
+            if (!this._cookieIsFor(scheme, data.s)) throw new JwtError('bad_scheme', 'auth cookie: belongs to another scheme');
             const now = Date.now();
             if (typeof data.exp === 'number' && now > data.exp) throw new JwtError('expired', 'auth cookie: expired');
             const principal = new ClaimsPrincipal(data.c || [], { authenticationType: scheme.name });
@@ -436,6 +443,24 @@ export class AuthenticationService {
         const header = req && req.headers && req.headers.cookie;
         if (!header) return null;
         try { const parsed = parseCookie(header); return parsed[name] || null; } catch (_) { return null; }
+    }
+
+    /** HS* is checked with `secret` only: everybody knows a public key and could sign with it. */
+    _verifyKey(scheme) {
+        return scheme.keyResolver || ((header) => (ALGS[header.alg].kind === 'hmac' ? scheme.secret : scheme.publicKey || scheme.secret));
+    }
+
+    /**
+     * Was this cookie written by this scheme? Schemes with the same secret would accept each
+     * other's: the sign-in of a member, sent under the name of the cookie of the admins.
+     * @param {string} [name] the scheme in the cookie; cookies of earlier versions have none
+     */
+    _cookieIsFor(scheme, name) {
+        if (name === scheme.name) return true;
+        // Not a scheme of this app: another app with the same secret, which may share its sign-ins
+        if (name !== undefined) return !this._schemes.has(name);
+        const secrets = this._cookieSecrets(scheme);
+        return ![...this._schemes.values()].some((other) => other !== scheme && other.type === 'cookie' && this._cookieSecrets(other).some((secret) => secrets.includes(secret)));
     }
 
     _cookieSecrets(scheme) { return [].concat(scheme.secret); }
@@ -472,7 +497,7 @@ export class AuthenticationService {
     }
     _writeCookie(scheme, requestObject, principal, { maxAgeMs } = {}) {
         const ttl = maxAgeMs || scheme.maxAgeMs;
-        const data = { c: principal.claims, iat: Date.now(), exp: Date.now() + ttl };
+        const data = { s: scheme.name, c: principal.claims, iat: Date.now(), exp: Date.now() + ttl };
         const value = this._sealCookie(scheme, data);
         const serialized = stringifySetCookie({
             name: scheme.cookieName, value,
@@ -496,14 +521,15 @@ export class AuthenticationService {
         if (!principal.claims.length) throw new TypeError('auth.signIn: the principal has no claims (pass { sub, name, roles } or a claims list)');
         requestObject.user = principal;
         if (scheme.type === 'cookie') {
-            const maxAgeMs = opts.isPersistent === false ? Math.min(scheme.maxAgeMs, 24 * 3600 * 1000) : (opts.maxAgeMs || scheme.maxAgeMs);
+            let maxAgeMs = opts.maxAgeMs || scheme.maxAgeMs;
+            if (opts.isPersistent === false) maxAgeMs = Math.min(maxAgeMs, 24 * 3600 * 1000);
             this._writeCookie(scheme, requestObject, principal, { maxAgeMs });
             // ASP.NET: rotate the session on authentication state changes (fixation)
             try { if (this._master && this._master.session && typeof this._master.session.regenerate === 'function' && requestObject.request && requestObject.request.session) this._master.session.regenerate(requestObject.request, requestObject.response); } catch (_) { /* no sessions */ }
             return principal;
         }
         if (scheme.type === 'bearer') {
-            return { principal, token: this.issueToken(principal, { scheme: scheme.name, ...opts }) };
+            return { principal, token: this.issueToken(principalOrClaims, { scheme: scheme.name, ...opts }) };
         }
         if (typeof scheme.signIn === 'function') { await scheme.signIn(requestObject, principal, opts); return principal; }
         throw new Error(`auth.signIn: scheme '${scheme.name}' does not support signIn`);
@@ -527,17 +553,20 @@ export class AuthenticationService {
         const key = scheme.privateKey || scheme.secret;
         if (!key) throw new Error(`auth.issueToken: scheme '${scheme.name}' has no secret/privateKey to sign with`);
         const claims = principalOrClaims instanceof ClaimsPrincipal ? principalOrClaims.claims : ClaimsPrincipal._normalize(principalOrClaims);
+        // The signed-in user, to give them a new token: the times and the id of the old one are not its own
+        const renewed = principalOrClaims instanceof ClaimsPrincipal && principalOrClaims.isAuthenticated;
         const payload = {};
         for (const c of claims) {
+            if (renewed && ['iat', 'nbf', 'exp', 'jti'].includes(c.type)) continue;
             if (c.type === 'role') { (payload.role = payload.role || []).push(c.value); continue; }
             if (payload[c.type] === undefined) payload[c.type] = c.value;
             else payload[c.type] = [].concat(payload[c.type], c.value);
         }
-        return jwt.sign(payload, key, { algorithm: scheme.algorithm, expiresIn: expiresIn || scheme.expiresIn || '1h', issuer: scheme.issuer, audience: scheme.audience, ...opts });
+        return jwt.sign(payload, key, { algorithm: scheme.algorithm, expiresIn: expiresIn ?? scheme.expiresIn ?? '1h', issuer: scheme.issuer, audience: scheme.audience, ...opts });
     }
     verifyToken(token, { scheme: schemeName } = {}) {
         const scheme = this.scheme(schemeName || this._firstSchemeOfType('bearer') || this.defaultScheme);
-        return jwt.verify(token, scheme.keyResolver || scheme.publicKey || scheme.secret, { algorithms: scheme.algorithms, issuer: scheme.issuer, audience: scheme.audience, clockToleranceSec: scheme.clockToleranceSec });
+        return jwt.verify(token, this._verifyKey(scheme), { algorithms: scheme.algorithms, issuer: scheme.issuer, audience: scheme.audience, clockToleranceSec: scheme.clockToleranceSec });
     }
     _firstSchemeOfType(type) { for (const s of this._schemes.values()) if (s.type === type) return s.name; return null; }
 
@@ -573,7 +602,8 @@ export class AuthenticationService {
     }
 
     async _meets(req, user, requestObject) {
-        if (req.roles && req.roles.length && !req.roles.some(r => user.isInRole(r))) return false;
+        // An empty list lets nobody in: it is what is left of a setting that is missing
+        if (req.roles && !req.roles.some(r => user.isInRole(r))) return false;
         if (req.claims) {
             for (const [type, want] of Object.entries(req.claims)) {
                 // `true` asks for a claim that holds: { email_verified: true } is not met by the value false
@@ -628,7 +658,7 @@ export class AuthenticationService {
         if (!scheme || scheme.type === 'bearer') {
             const failed = (requestObject.__authFailures || []).find(f => f.scheme === (scheme ? scheme.name : undefined)) || (requestObject.__authFailures || [])[0];
             headers['WWW-Authenticate'] = failed
-                ? `Bearer realm="${this.realm}", error="invalid_token", error_description="${String(failed.message || failed.code || 'invalid token').replace(/"/g, '')}"`
+                ? `Bearer realm="${this.realm}", error="invalid_token", error_description="${String(failed.message).replace(/[^ -~]|["\\]/g, '')}"`   // a header takes printable ASCII only
                 : `Bearer realm="${this.realm}"`;
         }
         this._problem(requestObject, 401, 'Unauthorized', 'Authentication is required to access this resource.', headers);
@@ -684,7 +714,13 @@ export class MasterAuthActions {
         return m.auth;
     }
     /** Enforce an authorize spec inside an action/filter: resolves false (response already written) or true. */
-    async authorize(spec = true) { return MasterAuthActions._auth().enforce(this.__requestObject, spec); }
+    async authorize(spec = true) {
+        const before = this.__requestObject.user;
+        const allowed = await MasterAuthActions._auth().enforce(this.__requestObject, spec);
+        // `schemes` may have found another user. One that the app has put on `this` stays otherwise.
+        if (this.__requestObject.user !== before) this.user = this.__requestObject.user;
+        return allowed;
+    }
     /** Evaluate without writing a response. */
     async isAuthorized(spec = true) { return (await MasterAuthActions._auth().evaluate(this.__requestObject, spec)).allowed; }
     async signIn(principalOrClaims, opts) {
@@ -716,7 +752,8 @@ export function resolveControllerAuthorize(Control, action) {
     const spec = Control.authorize;
     if (spec === undefined || spec === null || spec === false) return undefined;
     const REQ_KEYS = ['policy', 'roles', 'claims', 'schemes', 'requireAuthenticated', 'handler', 'allowAnonymous'];
-    if (spec && typeof spec === 'object' && !Array.isArray(spec) && !REQ_KEYS.some(k => k in spec)) {
+    // With '*' it is a list of actions, also when one of them is called `policy` or `roles`
+    if (spec && typeof spec === 'object' && !Array.isArray(spec) && ('*' in spec || !REQ_KEYS.some(k => k in spec))) {
         if (action in spec) return spec[action] === false ? undefined : spec[action];
         if ('*' in spec) return spec['*'] === false ? undefined : spec['*'];
         return undefined;

@@ -44,7 +44,9 @@ export function ruleToJsonSchema(rule) {
     }
     if (r.enum) s.enum = [].concat(r.enum);
     if (r.default !== undefined && typeof r.default !== 'function') s.default = r.default;
-    if (r.nullable) s.nullable = true;
+    // OpenAPI 3.1 has no `nullable` of its own any more: null is one of the types
+    if (r.nullable && s.type) s.type = [s.type, 'null'];
+    if (r.nullable && s.enum && !s.enum.includes(null)) s.enum = [...s.enum, null];
     if (r.description) s.description = r.description;
     return s;
 }
@@ -88,10 +90,10 @@ function paramSchema(constraint) {
 export function routePathToOpenApi(routePath) {
     const params = [];
     const segs = String(routePath).replace(/^\/|\/$/g, '').split('/').map((seg) => {
-        const m = seg.match(/^:([A-Za-z_$][\w$]*)(?:\((.+)\))?$/);
+        const m = seg.match(/^([^:]*):([A-Za-z_$][\w$]*)(?:\((.+)\))?$/);   // 'v:version' has a text in front
         if (!m) return seg;
-        params.push({ name: m[1], schema: paramSchema(m[2]) });
-        return `{${m[1]}}`;
+        params.push({ name: m[2], schema: paramSchema(m[3]) });
+        return `${m[1]}{${m[2]}}`;
     });
     return { path: '/' + segs.join('/'), params };
 }
@@ -166,9 +168,15 @@ export class OpenApiGenerator {
         };
         if (this.options.includeProblemDetails) { doc.components.schemas.ProblemDetails = PROBLEM_SCHEMA; doc.components.schemas.ValidationProblemDetails = VALIDATION_PROBLEM_SCHEMA; }
         const usedSchemes = new Set();
+        const usedIds = new Set();
+        const unversioned = new Set();   // 'get items' of a route that answers every request to it
         const groups = (master.router && master.router._routes) || {};
         for (const g of Object.values(groups)) {
             for (const route of (g.routes || [])) {
+                // The router takes the first route that matches: the same one again is never reached
+                const address = `${route.type} ${route.path}`;
+                if (unversioned.has(address)) continue;
+                if (route.apiVersion === undefined || route.apiVersion === null) unversioned.add(address);
                 const Control = this._controllerFor(g.root, route.toController);
                 const info = { route, controller: route.toController, action: route.toAction, Control };
                 if (this.options.filter && !this.options.filter(info)) continue;
@@ -176,8 +184,13 @@ export class OpenApiGenerator {
                 const method = String(route.type).toLowerCase();
                 if (!['get', 'post', 'put', 'patch', 'delete', 'head', 'options'].includes(method)) continue;
                 const meta = (Control && Control.openapi && (Control.openapi[route.toAction] || Control.openapi['*'])) || {};
+                // An action can have several routes, but an id belongs to one operation
+                const id = meta.operationId || `${route.toController}_${route.toAction}`;
+                let operationId = id;
+                for (let n = 1; usedIds.has(operationId); n++) operationId = `${id}_${method}${n > 1 ? `_${n}` : ''}`;
+                usedIds.add(operationId);
                 const op = {
-                    operationId: meta.operationId || `${route.toController}_${route.toAction}`,
+                    operationId,
                     tags: meta.tags || [route.toController],
                     ...(meta.summary ? { summary: meta.summary } : {}),
                     ...(meta.description ? { description: meta.description } : {}),
@@ -249,13 +262,13 @@ export function openApiMiddleware(master, options = {}) {
     master.openApi = { generator, invalidate: () => { cached = null; }, document: () => generator.build() };
     return async function openApi(ctx, next) {
         const p = '/' + String(ctx.pathName || '').replace(/^\/|\/$/g, '');
-        if (ctx.type === 'get' && p === jsonPath) {
+        if (ctx.type === 'get' && p === jsonPath.toLowerCase()) {   // pathName is in small letters
             if (!cached || (cacheMs && Date.now() - cached.at > cacheMs) || !cacheMs) cached = { at: Date.now(), body: JSON.stringify(generator.build(), null, 2) };
             ctx.response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
             ctx.response.end(cached.body);
             return;
         }
-        if (uiPath && ctx.type === 'get' && p === uiPath) {
+        if (uiPath && ctx.type === 'get' && p === uiPath.toLowerCase()) {
             ctx.response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
             ctx.response.end(swaggerUiHtml(jsonPath, { title: options.title || 'API docs', cdn: options.cdn }));
             return;

@@ -2,6 +2,8 @@
 // version 1.0
 
 import { logger } from './error/MasterErrorLogger.js';
+import { breakOffAnswer, forgetPreparedAnswer } from './error/MasterBackendErrorHandler.js';
+import { toError } from './error/MasterErrorHandler.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -10,6 +12,20 @@ import { pathToFileURL } from 'node:url';
 const HTTP_STATUS = {
     INTERNAL_ERROR: 500
 };
+
+/** A path in small letters with its percent-encoded letters as text, segment by segment. */
+function decodePath(requestPath) {
+    return requestPath.split('/').map((segment) => {
+        try { return decodeURIComponent(segment).toLowerCase(); } catch (_) { return segment; }
+    }).join('/');
+}
+
+/** Does a path fit a RegExp? The path of a request has no capitals, so one that is written with them fits as well. */
+export function pathFits(pattern, requestPath) {
+    // Without the flags g and y: with them a RegExp goes on where the last request ended
+    const flags = pattern.flags.replace(/[giy]/g, '');
+    return new RegExp(pattern.source, flags).test(requestPath) || new RegExp(pattern.source, `${flags}i`).test(requestPath);
+}
 
 class MasterPipeline {
     constructor(master) {
@@ -111,7 +127,8 @@ class MasterPipeline {
 
         // Wrap branch in conditional middleware
         const conditionalMiddleware = async (ctx, next) => {
-            const requestPath = ctx.pathName || ctx.request.url;
+            // '' is the home page
+            const requestPath = typeof ctx.pathName === 'string' ? ctx.pathName : ctx.request.url;
 
             if (this._pathMatches(requestPath, path)) {
                 // Execute branch pipeline
@@ -194,8 +211,10 @@ class MasterPipeline {
                     // Terminal middleware - don't pass next
                     await current.handler(context);
                 } else {
-                    // Regular middleware - pass next
-                    await current.handler(context, next);
+                    // Regular middleware - pass next. A second call does nothing: it would go on
+                    // behind a middleware that has stopped the request.
+                    let rest;
+                    await current.handler(context, () => (rest ??= next()));
                 }
             } catch (error) {
                 completed = false;
@@ -214,10 +233,12 @@ class MasterPipeline {
     /**
      * Handle errors through error handler chain
      *
-     * @param {Error} error - The error that occurred
+     * @param {Error} thrown - The error that occurred
      * @param {Object} context - Request context
      */
-    async _handleError(error, context) {
+    async _handleError(thrown, context) {
+        // `throw null` is allowed. A handler that reads error.message of it would fail itself.
+        const error = thrown ?? toError(thrown);
         let errorIndex = 0;
         let leaveBranch = false;
 
@@ -233,13 +254,16 @@ class MasterPipeline {
                 logger.error({
                     code: 'MC_ERR_UNHANDLED',
                     message: 'Unhandled error in middleware pipeline',
-                    error: error.message,
-                    stack: error.stack
+                    error: toError(error).message,
+                    stack: toError(error).stack
                 });
 
                 if (!context.response.headersSent) {
+                    forgetPreparedAnswer(context.response);
                     context.response.statusCode = HTTP_STATUS.INTERNAL_ERROR;
                     context.response.end('Internal Server Error');
+                } else {
+                    breakOffAnswer(context.response);
                 }
                 return;
             }
@@ -253,14 +277,14 @@ class MasterPipeline {
                 logger.error({
                     code: 'MC_ERR_ERROR_HANDLER_FAILED',
                     message: 'Error handler threw an error',
-                    error: handlerError.message
+                    error: toError(handlerError).message
                 });
                 await nextError();
             }
         };
 
         await nextError();
-        if (leaveBranch) throw error;
+        if (leaveBranch) throw thrown;
     }
 
     /**
@@ -275,7 +299,10 @@ class MasterPipeline {
         requestPath = '/' + requestPath.replace(/^\/|\/$/g, '');
 
         if (typeof pattern === 'string') {
-            pattern = '/' + pattern.replace(/^\/|\/$/g, '');
+            // The path of a request has no capitals (ctx.pathName)
+            pattern = '/' + pattern.replace(/^\/|\/$/g, '').toLowerCase();
+            // '/über-uns' comes percent-encoded, as it does for the router
+            if (/[^\x21-\x7E]/.test(pattern)) requestPath = decodePath(requestPath);
 
             // Wildcard support: /api/* matches /api/users, /api/posts, etc.
             if (pattern.endsWith('/*')) {
@@ -288,7 +315,7 @@ class MasterPipeline {
         }
 
         if (pattern instanceof RegExp) {
-            return pattern.test(requestPath);
+            return pathFits(pattern, requestPath);
         }
 
         return false;

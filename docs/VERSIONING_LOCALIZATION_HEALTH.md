@@ -55,7 +55,7 @@ master.healthChecks.add('queue', () => ({ status: 'Healthy', data: { depth: 3 } 
 ```
 
 A check passes when it returns `true` or nothing, and fails when it returns `false`, throws, or takes longer than `timeoutMs` (5 seconds). It
-may also return `{ status, description, data }`, with `status` exactly `'Healthy'`, `'Degraded'` or `'Unhealthy'`: any other text counts as healthy. Any of the three paths is turned off with `false`.
+may also return `{ status, description, data }`, with `status` exactly `'Healthy'`, `'Degraded'` or `'Unhealthy'`: any other text counts as healthy. `Unhealthy` of a check with `critical: false` is reported as `Degraded`. Any of the three paths is turned off with `false`.
 
 `includeDetails: false` leaves out the `checks` part, with its error texts. Do that, or set `authorize`, when the endpoint can be reached
 from outside. Behind a proxy do not compare `remoteAddress`: it is the proxy's. Use `master.getClientIp(ctx.request)` with

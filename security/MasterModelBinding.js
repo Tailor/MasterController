@@ -14,8 +14,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
+import { pipeline } from 'node:stream';
 import toolClass from '../MasterTools.js';
 import { callFramework } from '../MasterControllerMethods.js';
+import { stringifyResponse } from '../MasterJson.js';
 
 const tools = new toolClass();
 
@@ -26,6 +28,27 @@ const tools = new toolClass();
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const KNOWN_TYPES = new Set(['string', 'number', 'integer', 'boolean', 'email', 'url', 'uuid', 'date', 'datetime', 'array', 'object', 'any']);
+
+/** One rule in its long form: from { type, ... }, 'integer!' (required) or a function (a custom validator). */
+function normalizeRule(name, raw) {
+    let rule = raw;
+    if (typeof raw === 'string') {
+        rule = { type: raw.replace(/!$/, ''), required: raw.endsWith('!') };
+    } else if (typeof raw === 'function') {
+        rule = { type: 'any', custom: raw };
+    } else if (!raw || typeof raw !== 'object') {
+        throw new TypeError(`validation rule for '${name}' must be an object, a type string or a function`);
+    }
+    rule = { ...rule };
+    if (!rule.type) rule.type = rule.enum ? 'any' : (rule.properties ? 'object' : (rule.items ? 'array' : 'string'));
+    if (!KNOWN_TYPES.has(rule.type)) throw new TypeError(`validation rule for '${name}': unknown type '${rule.type}'`);
+    // A list names the required fields of the object, as in JSON Schema. It does not say that the object is required.
+    if (rule.type === 'object' && rule.properties && Array.isArray(rule.required)) {
+        rule.requiredFields = rule.required;
+        rule.required = false;
+    }
+    return rule;
+}
 
 /** Normalize a schema into { fields: { name: rule }, allowUnknown } — accepts { field: rule } or { type:'object', properties, required:[] }. */
 function normalizeSchema(schema) {
@@ -41,17 +64,7 @@ function normalizeSchema(schema) {
     const out = {};
     for (const [name, raw] of Object.entries(fields)) {
         if (name === '__allowUnknown') { allowUnknown = !!raw; continue; }
-        let rule = raw;
-        if (typeof raw === 'string') {                      // shorthand: 'string' | 'integer!' (required)
-            rule = { type: raw.replace(/!$/, ''), required: raw.endsWith('!') };
-        } else if (typeof raw === 'function') {             // shorthand: custom validator
-            rule = { type: 'any', custom: raw };
-        } else if (!raw || typeof raw !== 'object') {
-            throw new TypeError(`validation rule for '${name}' must be an object, a type string or a function`);
-        }
-        rule = { ...rule };
-        if (!rule.type) rule.type = rule.enum ? 'any' : (rule.properties ? 'object' : (rule.items ? 'array' : 'string'));
-        if (!KNOWN_TYPES.has(rule.type)) throw new TypeError(`validation rule for '${name}': unknown type '${rule.type}'`);
+        const rule = normalizeRule(name, raw);
         if (requiredList.includes(name)) rule.required = true;
         out[name] = rule;
     }
@@ -60,36 +73,71 @@ function normalizeSchema(schema) {
 
 function isMissing(v) { return v === undefined || v === null || (typeof v === 'string' && v.trim() === ''); }
 
+/** The default of a field. A list or an object is copied: the app may change this.model. */
+function defaultOf(rule) {
+    const value = typeof rule.default === 'function' ? rule.default() : rule.default;
+    const plain = Array.isArray(value) || (value && [Object.prototype, null].includes(Object.getPrototypeOf(value)));
+    return plain ? structuredClone(value) : value;
+}
+
+const MONTH = /\b(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?)\b/gi;
+const DATE_WORD = /^(mon(day)?|tue(s(day)?)?|wed(nesday)?|thu(r(s(day)?)?)?|fri(day)?|sat(urday)?|sun(day)?|t|z|am|pm|utc?|gmt|[ecmp][sd]t)$/i;
+
+/** A Date, or an invalid one. JavaScript makes 1970 of `true` and 3 March of '2026-02-31'. */
+function toDate(value) {
+    if (value instanceof Date) return value;
+    if (typeof value === 'number') return new Date(value);
+    if (typeof value !== 'string') return new Date(NaN);
+    const day = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/.exec(value);
+    const exists = !day || new Date(Date.UTC(day[1], day[2] - 1, day[3])).getUTCDate() === Number(day[3]);
+    // It also makes 1 December 2001 of 'abc 12' and of '12'. What it writes itself ends with '(Central European Time)'.
+    const text = value.replace(/\([^()]*\)/g, '');
+    const months = text.match(MONTH) || [];
+    const isDate = /^\s*[+-]?\d{4,6}(-|\s*$)/.test(text) || (text.match(/\d+/g) || []).length + months.length >= 3;
+    const isRead = (text.match(/[a-z]+/gi) || []).every((word) => word.search(MONTH) === 0 || DATE_WORD.test(word));
+    return new Date(exists && isDate && isRead ? value : NaN);
+}
+
 /** Coerce + check one value against a rule. Returns { value, errors: [] }. */
 async function checkValue(value, rule, fieldPath, model) {
     const errors = [];
     const msg = (text) => errors.push(rule.message || text);
     const coerce = rule.coerce !== false;
     let v = value;
+    const checkText = () => {
+        if (rule.minLength !== undefined && v.length < rule.minLength) msg(`${fieldPath} must be at least ${rule.minLength} characters`);
+        if (rule.maxLength !== undefined && v.length > rule.maxLength) msg(`${fieldPath} must be at most ${rule.maxLength} characters`);
+        // search(), not test(): a pattern with the flag g remembers where it was
+        if (rule.pattern && v.search(rule.pattern instanceof RegExp ? rule.pattern : new RegExp(rule.pattern)) < 0) msg(`${fieldPath} has an invalid format`);
+    };
     switch (rule.type) {
         case 'string':
             if (typeof v !== 'string') { if (coerce && (typeof v === 'number' || typeof v === 'boolean')) v = String(v); else { msg(`${fieldPath} must be a string`); break; } }
             if (rule.trim !== false) v = v.trim();
-            if (rule.minLength !== undefined && v.length < rule.minLength) msg(`${fieldPath} must be at least ${rule.minLength} characters`);
-            if (rule.maxLength !== undefined && v.length > rule.maxLength) msg(`${fieldPath} must be at most ${rule.maxLength} characters`);
-            if (rule.pattern) { const re = rule.pattern instanceof RegExp ? rule.pattern : new RegExp(rule.pattern); if (!re.test(v)) msg(`${fieldPath} has an invalid format`); }
+            checkText();
             break;
         case 'email':
             if (typeof v !== 'string' || !EMAIL_RE.test(v.trim())) { msg(`${fieldPath} must be a valid email address`); break; }
             v = v.trim().toLowerCase();
+            checkText();
             break;
         case 'url':
             try { const u = new URL(String(v)); if (!/^https?:$/.test(u.protocol) && !(rule.protocols || []).includes(u.protocol.replace(':', ''))) throw new Error(); v = String(v).trim(); }
-            catch (_) { msg(`${fieldPath} must be a valid URL`); }
+            catch (_) { msg(`${fieldPath} must be a valid URL`); break; }
+            checkText();
             break;
         case 'uuid':
-            if (typeof v !== 'string' || !UUID_RE.test(v)) msg(`${fieldPath} must be a valid UUID`); else v = v.toLowerCase();
+            if (typeof v !== 'string' || !UUID_RE.test(v)) { msg(`${fieldPath} must be a valid UUID`); break; }
+            v = v.toLowerCase();
+            checkText();
             break;
         case 'number':
         case 'integer': {
             if (typeof v === 'string' && coerce && v.trim() !== '') v = Number(v);
             if (typeof v !== 'number' || Number.isNaN(v) || !Number.isFinite(v)) { msg(`${fieldPath} must be a number`); break; }
             if (rule.type === 'integer' && !Number.isInteger(v)) { msg(`${fieldPath} must be an integer`); break; }
+            // From here on JavaScript has no longer every whole number: it would be another one, another record
+            if (rule.type === 'integer' && !Number.isSafeInteger(v)) { msg(`${fieldPath} is too large`); break; }
             if (rule.min !== undefined && v < rule.min) msg(`${fieldPath} must be at least ${rule.min}`);
             if (rule.max !== undefined && v > rule.max) msg(`${fieldPath} must be at most ${rule.max}`);
             break;
@@ -104,7 +152,7 @@ async function checkValue(value, rule, fieldPath, model) {
             break;
         case 'date':
         case 'datetime': {
-            const d = v instanceof Date ? v : new Date(v);
+            const d = toDate(v);
             if (Number.isNaN(d.getTime())) { msg(`${fieldPath} must be a valid date`); break; }
             v = d;
             if (rule.min !== undefined && d < new Date(rule.min)) msg(`${fieldPath} must not be before ${new Date(rule.min).toISOString()}`);
@@ -117,10 +165,10 @@ async function checkValue(value, rule, fieldPath, model) {
             if (rule.minLength !== undefined && v.length < rule.minLength) msg(`${fieldPath} must have at least ${rule.minLength} items`);
             if (rule.maxLength !== undefined && v.length > rule.maxLength) msg(`${fieldPath} must have at most ${rule.maxLength} items`);
             if (rule.items) {
-                const itemRule = typeof rule.items === 'string' ? { type: rule.items } : rule.items;
+                const itemRule = normalizeRule(`${fieldPath}[]`, rule.items.enum ? { type: 'string', ...rule.items } : rule.items);
                 const out = [];
                 for (let i = 0; i < v.length; i++) {
-                    const r = await checkValue(v[i], { type: 'string', ...itemRule }, `${fieldPath}[${i}]`, model);
+                    const r = await checkValue(v[i], itemRule, `${fieldPath}[${i}]`, model);
                     errors.push(...r.errors); out.push(r.value);
                 }
                 v = out;
@@ -130,7 +178,7 @@ async function checkValue(value, rule, fieldPath, model) {
         case 'object': {
             if (!v || typeof v !== 'object' || Array.isArray(v)) { msg(`${fieldPath} must be an object`); break; }
             if (rule.properties) {
-                const nested = await validate(v, { ...rule.properties, __allowUnknown: !!rule.allowUnknown }, { pathPrefix: `${fieldPath}.` });
+                const nested = await validate(v, { ...rule, required: rule.requiredFields }, { pathPrefix: `${fieldPath}.`, allowUnknown: !!rule.allowUnknown });
                 for (const [k, msgs] of Object.entries(nested.errors)) errors.push(...msgs.map(m => ({ field: k, message: m })));
                 v = nested.value;
             }
@@ -142,7 +190,7 @@ async function checkValue(value, rule, fieldPath, model) {
     }
     if (rule.enum && !errors.length) {
         const allowed = [].concat(rule.enum);
-        if (!allowed.some(a => a === v || (typeof a === 'number' && Number(v) === a))) msg(`${fieldPath} must be one of: ${allowed.join(', ')}`);
+        if (!allowed.some(a => a === v || (typeof a === 'number' && typeof v !== 'object' && Number(v) === a))) msg(`${fieldPath} must be one of: ${allowed.join(', ')}`);
     }
     if (typeof rule.custom === 'function' && !errors.length) {
         const r = await rule.custom(v, model, fieldPath);
@@ -168,7 +216,7 @@ export async function validate(data, schema, opts = {}) {
     for (const [name, rule] of Object.entries(fields)) {
         const fieldPath = prefix + name;
         let raw = src[name];
-        if (isMissing(raw) && rule.default !== undefined) raw = typeof rule.default === 'function' ? rule.default() : rule.default;
+        if (isMissing(raw) && rule.default !== undefined) raw = defaultOf(rule);
         if (isMissing(raw)) {
             if (rule.required) add(fieldPath, [rule.message || `${fieldPath} is required`]);
             else if (raw === null && rule.nullable !== false) value[name] = null;
@@ -181,7 +229,7 @@ export async function validate(data, schema, opts = {}) {
         for (const n of nested) add(n.field, [n.message]);
         if (!r.errors.length) value[name] = r.value;
     }
-    if (allowUnknown || opts.allowUnknown) for (const k of Object.keys(src)) if (!(k in fields)) value[k] = src[k];
+    if (allowUnknown || opts.allowUnknown) for (const k of Object.keys(src)) if (!Object.hasOwn(fields, k) && k !== '__proto__') value[k] = src[k];
     return { valid: Object.keys(errors).length === 0, value, errors };
 }
 
@@ -195,7 +243,10 @@ const WRITE_METHODS = new Set(['post', 'put', 'patch']);
 export function requestSources(requestObject) {
     const params = requestObject.params || {};
     const formData = params.formData || {};
-    const body = (formData && typeof formData === 'object' && formData.fields && typeof formData.fields === 'object') ? formData.fields : formData;
+    // A form with files comes as { fields, files }. A JSON body may have a field of that name too.
+    const contentType = requestObject.request?.headers?.['content-type'];
+    const multipart = contentType === undefined || /^\s*multipart\//i.test(contentType);
+    const body = (multipart && typeof formData === 'object' && formData.fields && typeof formData.fields === 'object') ? formData.fields : formData;
     const route = {};
     for (const [k, v] of Object.entries(params)) if (k !== 'query' && k !== 'formData') route[k] = v;
     const query = params.query || (requestObject.requrl && requestObject.requrl.query) || {};
@@ -226,7 +277,11 @@ export async function bindRequest(requestObject, spec, opts = {}) {
     const value = {}, errors = {}, bound = {};
     for (const key of ['route', 'query', 'headers', 'form', 'body', 'files']) {
         if (!normalized[key]) continue;
-        const r = await validate(sources[key], normalized[key], { allowUnknown: opts.allowUnknown });
+        // Node.js gives the names of headers in lower case, the schema may write them as usual
+        const source = key === 'headers'
+            ? { ...sources.headers, ...Object.fromEntries(Object.keys(normalized.headers).filter((name) => name !== name.toLowerCase()).map((name) => [name, sources.headers[name.toLowerCase()]])) }
+            : sources[key];
+        const r = await validate(source, normalized[key], { allowUnknown: opts.allowUnknown });
         bound[key] = r.value;
         Object.assign(value, r.value);
         for (const [f, msgs] of Object.entries(r.errors)) (errors[f] = errors[f] || []).push(...msgs);
@@ -299,8 +354,9 @@ export class MasterResults {
     _sendJson(status, data, headers = {}) {
         const res = this._res();
         if (!res || res.headersSent || res._headerSent) return;
-        if (data === undefined || data === null) { res.writeHead(status, headers); res.end(); return; }
-        const json = JSON.stringify(data);
+        // 204, 205 and 304 have no body, so nothing may announce one
+        if (data === undefined || data === null || [204, 205, 304].includes(status)) { res.writeHead(status, headers); res.end(); return; }
+        const json = stringifyResponse(data);
         res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json), ...headers });
         res.end(json);
     }
@@ -325,7 +381,13 @@ export class MasterResults {
     file(source, opts = {}) {
         const res = this._res();
         if (!res || res.headersSent || res._headerSent) return;
-        const disposition = (name) => `${opts.inline ? 'inline' : 'attachment'}; filename="${String(name).replace(/["\r\n]/g, '')}"`;
+        const disposition = (name) => {
+            // A header takes ASCII only. The name as it is goes into filename* (RFC 6266), which every browser prefers.
+            const ascii = String(name).replace(/["\r\n]/g, '').replace(/[^ -~]/g, '_');
+            const full = String(name).replace(/[\r\n]/g, '').toWellFormed();
+            const extended = /[^ -~]/.test(full) ? `; filename*=UTF-8''${encodeURIComponent(full).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}` : '';
+            return `${opts.inline ? 'inline' : 'attachment'}; filename="${ascii}"${extended}`;
+        };
         const isPath = typeof source === 'string' && (opts.path === true || (path.isAbsolute(source) && fs.existsSync(source)));
         if (isPath) {
             let stat;
@@ -335,9 +397,8 @@ export class MasterResults {
             const headers = { 'Content-Type': type, 'Content-Length': stat.size };
             if (opts.fileName || !opts.inline) headers['Content-Disposition'] = disposition(opts.fileName || path.basename(source));
             res.writeHead(200, headers);
-            const stream = fs.createReadStream(source);
-            stream.on('error', () => { try { res.destroy(); } catch (_) { /* ignore */ } });
-            stream.pipe(res);
+            // pipeline() closes the file when the visitor leaves, and the answer when the file cannot be read
+            pipeline(fs.createReadStream(source), res, () => {});
             return;
         }
         const buf = Buffer.isBuffer(source) ? source : Buffer.from(String(source));

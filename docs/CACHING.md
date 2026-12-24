@@ -33,17 +33,18 @@ const cats = await master.cache.getOrCreate('categories', () => db.Category.toLi
 
 | Policy option | Default | Meaning |
 |---|---|---|
-| `duration` | `60` | Seconds. |
+| `duration` | `60` | Seconds. `0` keeps nothing. |
 | `varyByQuery` | `'*'` | Every query value is part of the key. A list keeps only those: a page that also reads another value would then be served with the wrong one. |
 | `varyByHeader` | `[]` | Request headers that are part of the key. A page whose language comes from a cookie needs `['cookie']`. |
-| `varyByUser` | `false` | One copy per `this.user.id`. |
+| `varyByUser` | `false` | One copy per `this.user.id`. An authenticated request without a known id is not cached. |
 | `cacheAuthenticated` | `false` | Also cache, for everybody alike, when the request is authenticated or its session has data. |
 | `tags` | `[]` | For `evictByTag()`. |
 | `maxBodyBytes` | 1 MB | A longer body is not stored. |
 
 Only `GET` and `HEAD` are cached, and only `200` responses. A response that sets a cookie, or `Cache-Control: no-store` or
 `private`, is not stored. A request with `Cache-Control: no-store` skips the cache. Responses carry `X-Output-Cache: HIT|MISS`,
-and hits also `Age`. Caching runs after authorization and model binding, so a visitor who may not open a route does not get it
+and hits also `Age`. The host is part of the key. A hit has the headers that the action has set; those that your middleware sets, such as an
+allowed origin or `X-Request-Id`, are the ones of its own request. A page that the action itself has encoded (`Content-Encoding`) is not stored. Caching runs after authorization and model binding, so a visitor who may not open a route does not get it
 from the cache. Compression wraps output caching: a hit is compressed for each client.
 
 **A page for one person must not be cached for all.** "Authenticated" means an `Authorization` header or a user of
@@ -58,7 +59,8 @@ session cookie, so nothing is stored. With `rolling: false` only a visitor's fir
 
 `master.cache` keeps up to 5,000 entries in this process and drops the one unused for longest when it is full. `ttlMs` is the
 life of an entry, `slidingMs` the time it may stay unread; with both, only `slidingMs` counts. Without either, an entry stays
-until it is removed. You get the stored object itself back, not a copy: do not change it.
+until it is removed. A value whose time is over already, as with `ttlMs: 0`, is not kept. A value that is being loaded while its entry is written or evicted is not stored. When the store cannot be reached, `getOrCreate()`
+runs the function each time and writes `MC_CACHE_STORE_FAILED` into the log; `get()` and `set()` reject. You get the stored object itself back, not a copy: do not change it.
 
 For another size, or for several processes, replace the store:
 
@@ -79,6 +81,6 @@ entry does not renew its `slidingMs`.
 Compressed by default: `text/*`, JSON, JavaScript, XML, SVG, WebAssembly and TTF/OTF fonts. `mimeTypes` replaces that list; it is a
 regular expression or a list of beginnings such as `['text/', 'application/json']`.
 
-Not compressed: a request without an accepted encoding, a response that already has `Content-Encoding`, `204`, `304` and `HEAD`,
+Not compressed: a request without an accepted encoding, a response that already has `Content-Encoding`, `204`, `206`, `304` and `HEAD`,
 `Cache-Control: no-transform`, other content types, and bodies below `threshold` when `Content-Length` is known. It sets
 `Content-Encoding` and `Vary: Accept-Encoding` and streams (no buffering).

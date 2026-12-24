@@ -43,6 +43,7 @@ const PROXY_BODY_MS = 2000;
 
 // Why a body was not read to its end: the second argument of the callbacks of the body readers
 const TOO_LARGE = 'too large';
+const TOO_MANY = 'too many fields';
 const BROKEN_OFF = 'broken off';
 
 /**
@@ -57,6 +58,18 @@ class RequestError extends Error {
         this.status = status;
         this.code = code;
     }
+}
+
+// Items of a list in a form, for qs. It makes an object with the keys 0, 1, 2 … of a longer one.
+const ARRAY_LIMIT = 20;
+
+/** Make those objects lists again. One with a gap in its keys (`qty[37]=2`) is no list and stays as it is. */
+function restoreLists(value) {
+    if (!value || typeof value !== 'object') return value;
+    const keys = Object.keys(value);
+    for (const key of keys) value[key] = restoreLists(value[key]);
+    if (Array.isArray(value) || keys.length <= ARRAY_LIMIT || keys.some((key, i) => key !== String(i))) return value;
+    return Object.values(value);
 }
 
 /** Read what is left of the body of a request and drop it, until the client leaves or the time is over. */
@@ -157,7 +170,8 @@ function parseRequestUrl(rawUrl) {
     return {
         pathname,
         search,
-        query: querystring.parse(search.slice(1)),
+        // Without maxKeys: 0 it leaves out every value after the 1000th. The length of an address is limited already.
+        query: querystring.parse(search.slice(1), undefined, undefined, { maxKeys: 0 }),
         path: pathname + search,
         hash
     };
@@ -331,6 +345,10 @@ class MasterRequest{
                     reject(new RequestError(413, 'MC_REQ_BODY_TOO_LARGE', `${data.error} (at most ${data.maxSize} bytes)`));
                     return;
                 }
+                if (reason === TOO_MANY) {
+                    reject(new RequestError(413, 'MC_REQ_BODY_TOO_LARGE', data.error));
+                    return;
+                }
                 if (reason === BROKEN_OFF) {
                     reject(new RequestError(CLIENT_CLOSED_REQUEST, 'MC_REQ_ABORTED', 'The request ended before its body was complete'));
                     return;
@@ -384,7 +402,15 @@ class MasterRequest{
                                     fields : Object.create(null)
                                 };
 
-                                const form = new IncomingForm($that.options.formidable);
+                                // An empty file is refused below: formidable cannot tell it from an input without a file
+                                const { allowEmptyFiles = false, minFileSize = 1 } = $that.options.formidable;
+                                const form = new IncomingForm({ ...$that.options.formidable, allowEmptyFiles: true, minFileSize: 0 });
+                                // A part without a file name is a field, whatever its type (RFC 7578). .NET and
+                                // Java send `Content-Type: text/plain` with every field.
+                                form.onPart = (part) => {
+                                    if (part.originalFilename === null) part.mimetype = null;
+                                    return form._handlePart(part);
+                                };
 
                                 // Track uploaded files for cleanup on error
                                 const uploadedFiles = [];
@@ -402,7 +428,9 @@ class MasterRequest{
                                 const discardUploads = () => { for (const file of uploadedFiles) discard(file); };
 
                                 form.on('field', function(field, value) {
-                                    parsed.formData.fields[field] = value;
+                                    // Two checkboxes of one name are a list, as in a form without files
+                                    const { fields } = parsed.formData;
+                                    fields[field] = field in fields ? [].concat(fields[field], value) : value;
                                 });
 
                                 form.on('fileBegin', function(formname, file) {
@@ -413,6 +441,17 @@ class MasterRequest{
                                 });
 
                                 form.on('file', function(field, file) {
+                                    // What a browser sends for an <input type="file"> in which nothing was chosen
+                                    if (file.size === 0 && !file.originalFilename) {
+                                        discard(file);
+                                        return;
+                                    }
+                                    if (file.size === 0 ? !allowEmptyFiles : file.size < minFileSize) {
+                                        refuseUpload(Object.assign(new Error(file.size === 0
+                                            ? 'options.allowEmptyFiles is false, file size should be greater than 0'
+                                            : `options.minFileSize (${minFileSize} bytes) inferior, received ${file.size} bytes of file data`), { httpCode: 400 }));
+                                        return;
+                                    }
                                     file.extension = file.name === undefined ? path.extname(file.originalFilename) : path.extname(file.name);
 
                                     // CRITICAL: Track total uploaded size across all files
@@ -869,6 +908,12 @@ class MasterRequest{
           if (errorOccurred) return;
 
           buffer += decoder.end();
+          // qs would leave out the fields after the last one that it takes, and nobody would know
+          const maxFields = this.options?.formidable?.maxFields || SIZE_LIMITS.MAX_FIELDS;
+          if (buffer.split('&', maxFields + 1).length > maxFields) {
+              this._handleStreamError(request, 'MC_REQ_TOO_MANY_FIELDS', `The form has more than ${maxFields} fields`, func, { maxFields }, TOO_MANY);
+              return;
+          }
           // v2.1.0: pin prototype-safe options. `qs` 6.x defaults to
           // allowPrototypes:false today, but relying on library defaults
           // silently regresses if the dep is downgraded or its defaults
@@ -879,10 +924,11 @@ class MasterRequest{
           const buff = qs.parse(buffer, {
               plainObjects: true,
               allowPrototypes: false,
-              parameterLimit: 1000,
+              parameterLimit: maxFields,
               depth: 5,
-              arrayLimit: 20
+              arrayLimit: ARRAY_LIMIT
           });
+          for (const key of Object.keys(buff)) buff[key] = restoreLists(buff[key]);
           // Preserve raw body for signature verification
           buff._rawBody = buffer;
           func(buff);
@@ -986,6 +1032,10 @@ class MasterRequest{
 
             try {
                 const buff = JSON.parse(buffer);
+                if (buff === null || typeof buff !== 'object') {
+                    func({ error: 'The JSON body is not an object or a list', _rawBody: buffer });
+                    return;
+                }
                 // IMPORTANT: Preserve raw body for webhook signature verification
                 // Many webhook providers (Stripe, GitHub, Shopify, etc.) require the
                 // exact raw body string to verify HMAC signatures

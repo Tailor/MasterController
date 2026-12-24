@@ -47,7 +47,7 @@ const DETAILS = new Set([
   'duration', 'elapsed', 'timeout', 'timeoutMs', 'maxTime', 'globalTimeout', 'ttl', 'interval', 'blockDuration', 'blockedUntil',
   'contentType', 'filename', 'size', 'maxSize', 'totalSize', 'maxBytes', 'receivedBytes', 'length', 'inputLength', 'truncated',
   'count', 'points', 'activeRequests', 'clearedRequests', 'clearedHandlers', 'enabled',
-  'heapUsed', 'heapTotal', 'memoryUsagePercent', 'threshold', 'growth', 'oldAvg', 'newAvg',
+  'heapUsed', 'heapTotal', 'heapLimit', 'memoryUsagePercent', 'threshold', 'growth', 'oldAvg', 'newAvg',
   // what to do
   'suggestion', 'recommendation', 'removal'
 ]);
@@ -83,8 +83,34 @@ function errorFingerprint(data) {
   return [address, data.message, text, place].join('\n').slice(0, 1000);
 }
 
+/**
+ * The JSON of a line of a log. There is always one: a cycle, a BigInt or a getter that throws in what
+ * somebody passed must not cost the whole line.
+ */
+function stringifyEntry(entry) {
+  const above = []; // the objects around the current one, as in MasterJson.js
+  const replacer = function (key, value) {
+    if (typeof value === 'bigint') return String(value);
+    if (typeof value !== 'object' || value === null) return value;
+    while (above.length && above[above.length - 1] !== this) above.pop();
+    if (above.includes(value)) return '[Circular Reference]';
+    above.push(value);
+    return value;
+  };
+  try {
+    return JSON.stringify(entry, replacer);
+  } catch (error) {
+    const instead = `[cannot be written: ${error?.message}]`;
+    const plain = {};
+    for (const [name, value] of Object.entries(entry)) plain[name] = value !== null && typeof value === 'object' ? instead : typeof value === 'bigint' ? String(value) : value;
+    return JSON.stringify(plain);
+  }
+}
+
 class MasterErrorLogger {
   constructor(options = {}) {
+    // An option that is undefined is one that was not given
+    options = Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
     this.options = {
       level: options.level || (process.env.NODE_ENV === 'production' ? LOG_LEVELS.WARN : LOG_LEVELS.DEBUG),
       console: options.console !== false,
@@ -390,7 +416,7 @@ class MasterErrorLogger {
       }
 
       // Append log entry as JSON line
-      const logLine = JSON.stringify(entry) + '\n';
+      const logLine = stringifyEntry(entry) + '\n';
       fs.appendFileSync(this.options.file, logLine, 'utf8');
 
     } catch (error) {
@@ -412,8 +438,11 @@ class MasterErrorLogger {
       fs.renameSync(this.options.file, rotatedFile);
 
       // Keep only last 5 rotated files
+      // Only what this method has named: the folder may hold other files that begin with the same word
+      const isRotated = (f) => f.startsWith(`${base}-`) && f.endsWith(ext)
+        && /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z$/.test(f.slice(base.length + 1, f.length - ext.length));
       const files = fs.readdirSync(dir)
-        .filter(f => f.startsWith(base) && f !== path.basename(this.options.file))
+        .filter(isRotated)
         .sort()
         .reverse();
 
@@ -508,7 +537,7 @@ function createWebhookBackend(webhookUrl) {
   return (entry) => new Promise((resolve, reject) => {
     const url = new URL(webhookUrl);
     const client = url.protocol === 'https:' ? https : http;
-    const data = Buffer.from(JSON.stringify(entry));
+    const data = Buffer.from(stringifyEntry(entry));
 
     const req = client.request(url, {
       method: 'POST',
@@ -538,6 +567,7 @@ const logger = new MasterErrorLogger({
 });
 
 export { MasterErrorLogger,
+  stringifyEntry,
   logger,
   LOG_LEVELS,
   createSentryBackend,

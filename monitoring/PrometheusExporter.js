@@ -48,6 +48,8 @@ const CLIENT_CLOSED_REQUEST = 499;
 
 class PrometheusExporter {
   constructor(options = {}) {
+    // An option that is undefined is one that was not given
+    options = Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
     this.options = {
       endpoint: options.endpoint || '/_metrics',
       collectDefaultMetrics: options.collectDefaultMetrics !== false,
@@ -183,7 +185,7 @@ class PrometheusExporter {
         // v2.1.1: authorize gate
         if (self.options.authorize) {
           let allowed;
-          try { allowed = !!self.options.authorize(ctx); } catch (_) { allowed = false; }
+          try { allowed = !!(await self.options.authorize(ctx)); } catch (_) { allowed = false; }
           if (!allowed) {
             ctx.response.statusCode = 403;
             ctx.response.setHeader('Content-Type', 'text/plain');
@@ -214,7 +216,7 @@ class PrometheusExporter {
       // Count the request when its answer is out. next() returns earlier: it does not wait
       // for the action, and an error is only turned into its status after it has passed here.
       const response = ctx.response;
-      response.once('close', () => {
+      const record = () => {
         const duration = (Date.now() - startTime) / 1000; // Convert to seconds
         const status = response.headersSent ? response.statusCode : CLIENT_CLOSED_REQUEST;
         const responseSize = parseInt(response.getHeader('content-length') || 0);
@@ -225,7 +227,9 @@ class PrometheusExporter {
         }
 
         self._recordRequest(ctx.request.method, requestPath, status, duration, requestSize, responseSize);
-      });
+      };
+      // Its client may have left while an earlier middleware was at work: then there is no 'close' any more
+      if (response.destroyed) record(); else response.once('close', record);
 
       if (typeof next === 'function') await next();
     };
@@ -237,6 +241,14 @@ class PrometheusExporter {
   _recordRequest(method, path, status, duration, requestSize, responseSize) {
     // Normalize path (remove IDs, etc.) for better grouping
     const normalizedPath = this._normalizePath(path);
+
+    // An LRU cap on total keys, so unbounded path cardinality can't exhaust memory.
+    const key = `${method}:${normalizedPath}:${status}`;
+    // touch: move key to the tail of the LRU order
+    const idx = this._metricsKeyOrder.indexOf(key);
+    if (idx >= 0) this._metricsKeyOrder.splice(idx, 1);
+    this._metricsKeyOrder.push(key);
+    this._evictMetricsIfOverCap();
 
     if (this.promClient) {
       // Use @prometheus-io/client
@@ -252,19 +264,9 @@ class PrometheusExporter {
       }
 
     } else {
-      // Simple implementation with an LRU cap on total keys so unbounded path
-      // cardinality can't exhaust memory.
-      const key = `${method}:${normalizedPath}:${status}`;
-
+      // Simple implementation
       if (!this.httpRequestsTotal[key]) {
         this.httpRequestsTotal[key] = { count: 0, totalDuration: 0 };
-        this._metricsKeyOrder.push(key);
-        this._evictMetricsIfOverCap();
-      } else {
-        // touch: move key to the tail of the LRU order
-        const idx = this._metricsKeyOrder.indexOf(key);
-        if (idx >= 0) this._metricsKeyOrder.splice(idx, 1);
-        this._metricsKeyOrder.push(key);
       }
 
       this.httpRequestsTotal[key].count++;
@@ -288,7 +290,22 @@ class PrometheusExporter {
       const oldest = this._metricsKeyOrder.shift();
       delete this.httpRequestsTotal[oldest];
       delete this.httpRequestDuration[oldest];
+      if (this.promClient) {
+        const { method, path, status } = this._partsOf(oldest);
+        for (const metric of [this.httpRequestCounter, this.httpDurationHistogram, this.responseSizeHistogram]) metric.remove({ method, path, status });
+        // Its labels have no status: another one may still need it
+        if (!this._metricsKeyOrder.some(key => key.startsWith(`${method}:${path}:`))) this.requestSizeHistogram.remove({ method, path });
+      }
     }
+  }
+
+  /**
+   * The labels in a key. Only split on the FIRST and LAST colons so a colon inside the path
+   * doesn't shift the status label.
+   */
+  _partsOf(key) {
+    const parts = key.split(':');
+    return { method: parts[0], path: parts.slice(1, -1).join(':'), status: parts[parts.length - 1] };
   }
 
   /**
@@ -366,12 +383,8 @@ class PrometheusExporter {
     lines.push(`# HELP ${prefix}http_requests_total Total number of HTTP requests`);
     lines.push(`# TYPE ${prefix}http_requests_total counter`);
     for (const [key, data] of Object.entries(this.httpRequestsTotal)) {
-      // Only split on the FIRST and LAST colons so a colon inside the path
-      // doesn't shift the status label; then escape everything for label safety.
-      const parts = key.split(':');
-      const method = parts[0];
-      const status = parts[parts.length - 1];
-      const path = parts.slice(1, -1).join(':');
+      // Escape everything for label safety
+      const { method, path, status } = this._partsOf(key);
       lines.push(`${prefix}http_requests_total{method="${__escapeLabelValue(method)}",path="${__escapeLabelValue(path)}",status="${__escapeLabelValue(status)}"} ${data.count}`);
     }
     lines.push('');
@@ -380,10 +393,7 @@ class PrometheusExporter {
     lines.push(`# HELP ${prefix}http_request_duration_seconds_avg Average HTTP request duration`);
     lines.push(`# TYPE ${prefix}http_request_duration_seconds_avg gauge`);
     for (const [key, data] of Object.entries(this.httpRequestsTotal)) {
-      const parts = key.split(':');
-      const method = parts[0];
-      const status = parts[parts.length - 1];
-      const path = parts.slice(1, -1).join(':');
+      const { method, path, status } = this._partsOf(key);
       const avgDuration = data.totalDuration / data.count;
       lines.push(`${prefix}http_request_duration_seconds_avg{method="${__escapeLabelValue(method)}",path="${__escapeLabelValue(path)}",status="${__escapeLabelValue(status)}"} ${avgDuration.toFixed(6)}`);
     }

@@ -32,26 +32,28 @@ class SecurityEnforcement {
 	 * master.security.enforce({ csrf: true, sanitizeInputs: true, httpsOnly: true });
 	 */
 	static init(options = {}) {
+		// The options first: one that is undefined, such as a missing setting, must not
+		// take the place of its default and switch a protection off.
 		const config = {
+			...options,
+
 			// Auto-enforce CSRF on POST/PUT/DELETE
-			csrf: options.csrf !== false, // Default: true
+			csrf: options.csrf ?? true,
 
 			// Auto-sanitize all request inputs
-			sanitizeInputs: options.sanitizeInputs !== false, // Default: true
+			sanitizeInputs: options.sanitizeInputs ?? true,
 
 			// Require HTTPS in production
-			httpsOnly: options.httpsOnly !== false, // Default: true
+			httpsOnly: options.httpsOnly ?? true,
 
 			// Auto-escape template output (future enhancement)
-			autoEscape: options.autoEscape !== false, // Default: true
+			autoEscape: options.autoEscape ?? true,
 
 			// Excluded paths (no CSRF check)
-			csrfExcludePaths: options.csrfExcludePaths || ['/api/webhook'],
+			csrfExcludePaths: options.csrfExcludePaths ?? ['/api/webhook'],
 
 			// Allowed origins for CORS
-			allowedOrigins: options.allowedOrigins || [],
-
-			...options
+			allowedOrigins: options.allowedOrigins ?? []
 		};
 
 		logger.info({
@@ -120,7 +122,8 @@ class SecurityEnforcement {
 				// The previous startsWith without boundary meant `/api/webhook`
 				// also exempted `/api/webhookmanage`, `/api/webhook-admin`, etc.
 				const isExcluded = config.csrfExcludePaths.some(excludePath => {
-					const norm = String(excludePath).replace(/^\/+/, '').replace(/\/+$/, '');
+					// ctx.pathName is in lower case
+					const norm = String(excludePath).replace(/^\/+/, '').replace(/\/+$/, '').toLowerCase();
 					return ctx.pathName === norm || ctx.pathName.startsWith(norm + '/');
 				});
 
@@ -198,6 +201,12 @@ class SecurityEnforcement {
 						error: error.message,
 						path: ctx.pathName
 					});
+					// A body nested thousands of levels deep. What could not be cleaned must not
+					// reach the app as it is.
+					ctx.response.statusCode = 400;
+					ctx.response.setHeader('Content-Type', 'application/json');
+					ctx.response.end(JSON.stringify({ error: 'Bad Request', message: 'The request could not be read' }));
+					return;
 				}
 			}
 
@@ -242,6 +251,8 @@ class SecurityEnforcement {
 		// Handle objects
 		const sanitized = {};
 		for (const [key, value] of Object.entries(obj)) {
+			// Assigning it would set the prototype, and give the body values that it does not show
+			if (key === '__proto__') continue;
 			if (typeof value === 'string') {
 				// Sanitize HTML in string values
 				sanitized[key] = sanitizeUserHTML(value);

@@ -159,7 +159,8 @@ class MasterAction{
 				return;
 			}
 
-			const json = stringifyResponse(data);
+			// There is no JSON of undefined: null is what stands for it in a list
+			const json = stringifyResponse(data) ?? 'null';
 
 			// Check response size
 			const byteSize = Buffer.byteLength(json, 'utf8');
@@ -175,6 +176,13 @@ class MasterAction{
 			}
 
 			const httpStatus = MasterAction._resolveJsonStatus(this.__response, data, opts);
+
+			// These answers have no body, so nothing may announce one
+			if (httpStatus === 204 || httpStatus === 304) {
+				this.__response.writeHead(httpStatus);
+				this.__response.end();
+				return;
+			}
 
 			this.__response.writeHead(httpStatus, {
 				'Content-Type': 'application/json',
@@ -265,6 +273,9 @@ class MasterAction{
 			throw new Error('Invalid redirect URL: must be non-empty string');
 		}
 
+		// A browser leaves out tabs, line breaks and the spaces in front: '/\t/evil.com' is '//evil.com' to it
+		url = url.replace(/[\t\r\n]/g, '').trimStart();
+
 		// Prevent protocol-relative URLs (//evil.com)
 		if (url.startsWith('//')) {
 			throw new Error('Invalid redirect URL: protocol-relative URLs not allowed');
@@ -301,7 +312,8 @@ class MasterAction{
 		try {
 			this._validateRedirectUrl(url);
 
-			const parseUrl = url === "/" ? "" : url.replace(/\/$/, "");
+			// The id goes into the path and the rest into the query, also when the url has a query or a hash
+			const [, urlPath, urlQuery = '', urlHash = ''] = /^([^?#]*)(\?[^#]*)?(#.*)?$/s.exec(url);
 			const queryParams = [];
 			let idParam = null;
 
@@ -318,15 +330,18 @@ class MasterAction{
 				}
 			}
 
-			let finalUrl = parseUrl;
+			let finalUrl = urlPath;
 			if (idParam) {
-				finalUrl = `${finalUrl}/${idParam}`;
-			} else if (finalUrl === "") {
-				finalUrl = "/";
+				finalUrl = `${urlPath.replace(/\/$/, "")}/${idParam}`;
+			} else if (!urlQuery && !urlHash) {
+				finalUrl = urlPath.replace(/\/$/, "") || "/";
 			}
+			if (urlQuery.length > 1) queryParams.unshift(urlQuery.slice(1));
 			if (queryParams.length > 0) {
 				finalUrl = `${finalUrl}?${queryParams.join('&')}`;
 			}
+			// A header holds no other letters than these: '/files/日本' goes percent-encoded
+			finalUrl = (finalUrl + urlHash).replace(/[\u0080-\uFFFF]+/g, encodeURIComponent);
 
 			if (this._isResponseReady()) {
 				this.__requestObject.response.writeHead(HTTP_STATUS.REDIRECT, {
@@ -365,10 +380,16 @@ class MasterAction{
 			request, response, requrl, pathName, state, user, temp,
 			toController : namespace,
 			toAction : action,
-			type,
-			params : data,
+			type : String(type || this.__requestObject.type).toLowerCase(),
+			params : data || {},
 			currentRoute : { root, pathName, toController : namespace, toAction : action, response, isComponent : Boolean(components) }
 		};
+
+		// What the middleware found out about the request. Only what is there: a service of the app
+		// with one of these names stays in reach otherwise.
+		for (const key of ['master', 'requestId', 'culture', 'cultureSource', 'localizer', 'apiVersion', 'apiVersionSource']) {
+			if (Object.hasOwn(this.__requestObject, key)) requestObj[key] = this.__requestObject[key];
+		}
 
 		MasterAction._master.router._call(requestObj);
 	}

@@ -60,8 +60,9 @@ export class ApiVersioning {
                 if (headers[name] !== undefined) { const v = normalizeVersion(headers[name]); return v ? { version: v, source: `header:${name}` } : { version: null, invalid: String(headers[name]), source: `header:${name}` }; }
             } else if (kind === 'media-type') {
                 const param = arg || 'v';
-                const accept = String(headers.accept || headers['content-type'] || '');
-                const m = accept.match(new RegExp(`[;,\\s]${param}=([^;,\\s]+)`));
+                const wanted = new RegExp(`[;,\\s]${param}=([^;,\\s]+)`);
+                // fetch() always sends an Accept: one without a version must not hide that of the body
+                const m = String(headers.accept || '').match(wanted) || String(headers['content-type'] || '').match(wanted);
                 if (m) { const v = normalizeVersion(m[1]); return v ? { version: v, source: `media-type:${param}` } : { version: null, invalid: m[1], source: `media-type:${param}` }; }
             } else if (kind === 'url-segment') {
                 // /v2/items or /v2.0/items -> first segment vN[.N]

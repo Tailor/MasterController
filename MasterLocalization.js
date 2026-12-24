@@ -24,7 +24,13 @@ export function parseAcceptLanguage(header) {
         let q = 1;
         for (const p of params) { const m = p.trim().match(/^q=([0-9.]+)$/i); if (m) q = parseFloat(m[1]); }
         return { tag: tag.trim(), q, i };
-    }).filter(x => x.tag && x.tag !== '*').sort((a, b) => b.q - a.q || a.i - b.i).map(x => x.tag);
+    }).filter(x => x.tag && x.tag !== '*' && x.q > 0).sort((a, b) => b.q - a.q || a.i - b.i).map(x => x.tag);
+}
+
+/** 'zh-Hant-TW' -> ['zh-hant-tw', 'zh-hant', 'zh'] */
+function withParents(culture) {
+    const parts = String(culture).toLowerCase().split('-');
+    return parts.map((_, i) => parts.slice(0, parts.length - i).join('-'));
 }
 
 export class StringLocalizer {
@@ -92,8 +98,7 @@ export class LocalizationService {
         const lower = want.toLowerCase();
         const exact = this.supportedCultures.find(c => c.toLowerCase() === lower);
         if (exact) return exact;
-        if (this.fallbackToParent && lower.includes('-')) {
-            const parent = lower.split('-')[0];
+        for (const parent of this.fallbackToParent ? withParents(lower).slice(1) : []) {
             const p = this.supportedCultures.find(c => c.toLowerCase() === parent);
             if (p) return p;
         }
@@ -116,8 +121,9 @@ export class LocalizationService {
                 const name = arg || '.Culture';
                 const raw = String(headers.cookie || '').split(';').map(s => s.trim()).find(s => s.startsWith(name + '='));
                 if (raw) {
-                    let val = decodeURIComponent(raw.slice(name.length + 1));
-                    const m2 = val.match(/c=([A-Za-z-]+)/);   // ASP.NET cookie format "c=de|uic=de"
+                    let val = raw.slice(name.length + 1);
+                    try { val = decodeURIComponent(val); } catch (_) { /* not one of ours: the next provider decides */ }
+                    const m2 = val.match(/c=([A-Za-z0-9-]+)/);   // ASP.NET cookie format "c=de|uic=de"
                     if (m2) val = m2[1];
                     const m = this.match(val);
                     if (m) return { culture: m, source: `cookie:${name}` };
@@ -133,7 +139,7 @@ export class LocalizationService {
     }
 
     has(culture, key) { return this._lookup(culture, key) !== undefined; }
-    /** IStringLocalizer[key]: culture -> parent culture -> default culture -> the key itself. */
+    /** IStringLocalizer[key]: culture -> its parents -> default culture -> its parents -> the key itself. */
     get(culture, key, params) {
         let value = this._lookup(culture, key);
         if (value === undefined) {
@@ -143,11 +149,7 @@ export class LocalizationService {
         return typeof value === 'string' ? value.replace(/\{(\w+)\}/g, (m, k) => (params && params[k] !== undefined ? String(params[k]) : m)) : value;
     }
     _lookup(culture, key) {
-        const chain = [];
-        const c = String(culture || this.defaultCulture).toLowerCase();
-        chain.push(c);
-        if (c.includes('-')) chain.push(c.split('-')[0]);
-        chain.push(String(this.defaultCulture).toLowerCase());
+        const chain = [...withParents(culture || this.defaultCulture), ...withParents(this.defaultCulture)];
         for (const cu of chain) { const map = this._resources.get(cu); if (map && map.has(key)) return map.get(key); }
         return undefined;
     }

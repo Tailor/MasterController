@@ -48,7 +48,7 @@ master.pipeline.use(health.middleware());
 |---|---|---|
 | `endpoint` | `'/_health'` | |
 | `includeDetails` | `true` | Adds `memory`, `cpu`, `system` and `checks` to the answer |
-| `authorize` | none | `(ctx) => boolean`; `false` answers `403`. It must answer at once: a promise counts as `true`. |
+| `authorize` | none | `(ctx) => boolean`, or a promise of one; `false` answers `403`. |
 | `timeout` | `5000` | Milliseconds for each check |
 | `cacheTtl` | `5000` | The last answer is given again for so long. `0` turns that off. |
 | `exposeVersion` | `false` | Adds the version of MasterController |
@@ -62,7 +62,9 @@ master.pipeline.use(health.middleware());
 }
 ```
 
-`200` with `healthy`; `503` with `degraded` when a check fails, or when the memory that Node.js has reserved so far is 90 % full. The second reason says little: Node.js reserves more when it needs it. Do not use this address to
+A check fails when it throws, takes too long, or returns `false` or `{ healthy: false }`.
+
+`200` with `healthy`; `503` with `degraded` when a check fails, or when the memory in use is over 90 % of what Node.js may take (`heapLimit`, see `node --max-old-space-size`). Do not use this address to
 restart containers.
 
 The module also exports `healthCheck`, a ready object with the default options; it leaves the details out when `NODE_ENV` is `production`. `createAPIHealthCheck(url)` asks another service. Use it with care: when that service fails,
@@ -236,7 +238,7 @@ They count only for the ready objects of the modules, not for objects that you c
 |---|---|
 | `MC_MEMORY_HIGH`, `MC_MEMORY_LEAK_DETECTED` | [Memory monitor](#memory-monitor) |
 | `MC_PERF_SLOW_REQUEST`, `MC_PERF_VERY_SLOW_COMPONENT` | [Profiler](#profiler) |
-| `MC_HEALTH_MEMORY_HIGH` | The reserved memory is 90 % full, see [Health checks](#health-checks) |
+| `MC_HEALTH_MEMORY_HIGH` | Over 90 % of the memory that Node.js may take is in use, see [Health checks](#health-checks) |
 | `MC_HEALTH_UNAUTHENTICATED`, `MC_METRICS_UNAUTHENTICATED` | The address is open to everybody: set `authorize` |
 | `MC_PROMETHEUS_SIMPLE_MODE` | `@prometheus-io/client` is not installed |
 

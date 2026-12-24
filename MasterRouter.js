@@ -10,7 +10,7 @@ import { addFrameworkMethods, isFrameworkMethod } from './MasterControllerMethod
 const tools = new toolClass();
 
 // Enhanced error handling
-import { handleRoutingError, handleControllerError, sendErrorResponse } from './error/MasterBackendErrorHandler.js';
+import { handleRoutingError, handleControllerError, sendErrorResponse, breakOffAnswer, actionBegins } from './error/MasterBackendErrorHandler.js';
 import { resolveControllerAuthorize } from './security/MasterAuth.js';
 import { resolveControllerSchemas, bindRequest, writeValidationProblem } from './security/MasterModelBinding.js';
 import { logger } from './error/MasterErrorLogger.js';
@@ -75,9 +75,11 @@ const ROUTER_CONFIG = {
 // 'v:version(int)': the text in front of the parameter, its name, its constraint
 const ROUTE_PARAM_RE = /^([^:]*):([A-Za-z_$][\w$]*)(?:\((.+)\))?$/;
 const UUID_PARAM_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A whole number that JavaScript can hold. A longer one would reach the action as a different number. */
+const isInteger = (v) => /^-?\d+$/.test(v) && Number.isSafeInteger(Number(v));
 const PARAM_CONSTRAINTS = {
-    int:      (v) => /^-?\d+$/.test(v) ? { ok: true, value: Number(v) } : { ok: false },
-    number:   (v) => (v !== '' && !Number.isNaN(Number(v)) && Number.isFinite(Number(v))) ? { ok: true, value: Number(v) } : { ok: false },
+    int:      (v) => isInteger(v) ? { ok: true, value: Number(v) } : { ok: false },
+    number:   (v) => (v.trim() !== '' && !Number.isNaN(Number(v)) && Number.isFinite(Number(v))) ? { ok: true, value: Number(v) } : { ok: false },
     bool:     (v) => /^(true|false|1|0)$/i.test(v) ? { ok: true, value: /^(true|1)$/i.test(v) } : { ok: false },
     uuid:     (v) => UUID_PARAM_RE.test(v) ? { ok: true, value: v.toLowerCase() } : { ok: false },
     alpha:    (v) => /^[A-Za-z]+$/.test(v) ? { ok: true, value: v } : { ok: false },
@@ -128,8 +130,8 @@ function checkParamConstraint(constraint, value) {
     if ((m = lower.match(/^length\((\d+)\)$/))) return value.length === Number(m[1]) ? { ok: true, value } : { ok: false };
     if ((m = lower.match(/^minlength\((\d+)\)$/))) return value.length >= Number(m[1]) ? { ok: true, value } : { ok: false };
     if ((m = lower.match(/^maxlength\((\d+)\)$/))) return value.length <= Number(m[1]) ? { ok: true, value } : { ok: false };
-    if ((m = lower.match(/^min\((-?\d+)\)$/))) { const n = Number(value); return (/^-?\d+$/.test(value) && n >= Number(m[1])) ? { ok: true, value: n } : { ok: false }; }
-    if ((m = lower.match(/^max\((-?\d+)\)$/))) { const n = Number(value); return (/^-?\d+$/.test(value) && n <= Number(m[1])) ? { ok: true, value: n } : { ok: false }; }
+    if ((m = lower.match(/^min\((-?\d+)\)$/))) { const n = Number(value); return (isInteger(value) && n >= Number(m[1])) ? { ok: true, value: n } : { ok: false }; }
+    if ((m = lower.match(/^max\((-?\d+)\)$/))) { const n = Number(value); return (isInteger(value) && n <= Number(m[1])) ? { ok: true, value: n } : { ok: false }; }
     if ((m = constraint.match(/^regex:(.+)$/s))) { try { return new RegExp(m[1]).test(value) ? { ok: true, value } : { ok: false }; } catch (_) { return { ok: false }; } }
     return { ok: false };
 }
@@ -190,8 +192,9 @@ function validateRouteParamConstraints(path) {
                 // the router can try the next one; matched values are coerced.
                 const parsed = parseRouteParam(routeItem);
                 const paramName = parsed.name;
-                if (parsed.prefix && !requestPathList[i].startsWith(parsed.prefix)) {
-                    routePathList[i] = '\u0000';            // 'v:version' does not match '/2/items'
+                // 'v:version' does not match '/2/items', and an address without a value is another one: '/things//edit'
+                if (!requestPathList[i].startsWith(parsed.prefix) || requestPathList[i].length === parsed.prefix.length) {
+                    routePathList[i] = '\u0000';
                     continue;
                 }
                 const paramValue = sanitizeRouteParam(paramName, decodeSegment(requestItem.slice(parsed.prefix.length)));
@@ -208,6 +211,11 @@ function validateRouteParamConstraints(path) {
 
                 requestParams[paramName] = paramValue;
                 routePathList[i] = requestPathList[i];   // match on the lowercased segment
+            }
+            // '/über-uns' comes percent-encoded. A segment of plain letters is compared as it was sent,
+            // like the paths of pipeline.map().
+            else if(/[^\x21-\x7E]/.test(routeItem) && decodeSegment(requestItem).toLowerCase() === routeItem){
+                routePathList[i] = requestPathList[i];
             }
         }
     }
@@ -290,10 +298,8 @@ const __dispatchMatchedRoute = function(requestObject, emitter, route, root, isC
             setCurrentRoute();
             emitter.emit(EVENT_NAMES.ROUTE_CONSTRAINT_GOOD, requestObject);
         };
-        try {
-            holdScope(requestObject, route.constraint.call(newObj, requestObject));
-        } catch(constraintError) {
-            handleRoutingError(requestObject.pathName, [], { type: 'CONSTRAINT_ERROR', route: routeDef, error: constraintError });
+        const constraintFailed = (reason) => {
+            const constraintError = reason instanceof Error ? reason : new Error(String(reason));
             logger.error({
                 code: 'MC_ERR_ROUTE_CONSTRAINT',
                 message: `Route constraint failed for ${routeDef && routeDef.path}`,
@@ -301,6 +307,16 @@ const __dispatchMatchedRoute = function(requestObject, emitter, route, root, isC
                 error: constraintError.message,
                 stack: constraintError.stack
             });
+            return handleRoutingError(requestObject.pathName, [], { type: 'CONSTRAINT_ERROR', route: routeDef, error: constraintError });
+        };
+        try {
+            const running = route.constraint.call(newObj, requestObject);
+            // An async constraint fails when load() has returned: nobody else is left to answer
+            holdScope(requestObject, Promise.resolve(running).catch((constraintError) => {
+                sendErrorResponse(requestObject.response, constraintFailed(constraintError), requestObject.pathName, requestObject.request);
+            }));
+        } catch(constraintError) {
+            constraintFailed(constraintError);
             throw constraintError;
         }
         return;
@@ -357,6 +373,7 @@ const __dispatchMatchedRoute = function(requestObject, emitter, route, root, isC
     };
     const isComponent = routeObject.isComponent;
     let currentRouteBeingProcessed = null; // Track current route for better error messages
+    let optionsParams = null; // Set when an OPTIONS request has met a path of another method
 
     try{
             // Ensure routes is an array
@@ -438,12 +455,9 @@ const __dispatchMatchedRoute = function(requestObject, emitter, route, root, isC
                         }
 
                         if(pathObj.requestPath === pathObj.routePath && HTTP_METHODS.OPTIONS === requestObject.type.toLowerCase()){
-                            // this means that the request is correct but its an options request means its the browser checking to see if the request is allowed
-                            // Commit the params for OPTIONS requests too
-                            requestObject.params = testParams;
-                            requestObject.response.writeHead(HTTP_STATUS.OK, {'Content-Type': 'application/json'});
-                            requestObject.response.end(JSON.stringify({"done": "true"}));
-                            return true;
+                            // The browser checks whether the request is allowed. Answered below, unless
+                            // the app has an 'options' route of its own for this path.
+                            optionsParams = optionsParams || testParams;
                         }
                     } catch(routeProcessError) {
                         // Log the specific route that failed
@@ -461,6 +475,13 @@ const __dispatchMatchedRoute = function(requestObject, emitter, route, root, isC
                     }
 
                 };
+                if(optionsParams){
+                    // Commit the params for OPTIONS requests too
+                    requestObject.params = optionsParams;
+                    requestObject.response.writeHead(HTTP_STATUS.OK, {'Content-Type': 'application/json'});
+                    requestObject.response.end(JSON.stringify({"done": "true"}));
+                    return true;
+                }
                 return -1;
             }
         }
@@ -791,7 +812,12 @@ class MasterRouter {
                     let o = {};
                     if (typeof opts === 'function') o = { constraint: opts }; else if (opts && typeof opts === 'object') o = { ...opts };
                     const inheritable = ['authorize', 'allowAnonymous', 'outputCache', 'apiVersion'];
-                    for (const k of inheritable) if (o[k] === undefined && groupOptions[k] !== undefined) o[k] = groupOptions[k];
+                    // A route or an inner group with an `authorize` of its own is not open because the group around it is
+                    const asksWho = o.authorize !== undefined && o.authorize !== null && o.authorize !== false;
+                    for (const k of inheritable) {
+                        if (k === 'allowAnonymous' && asksWho) continue;
+                        if (o[k] === undefined && groupOptions[k] !== undefined) o[k] = groupOptions[k];
+                    }
                     if (o.allowAnonymous) o.authorize = undefined;   // a route opting out beats the group's authorize
                     return o;
                 };
@@ -809,7 +835,7 @@ class MasterRouter {
                         }
                         return builder;
                     },
-                    group(p, opts, f) { return parent.group(join(p), { ...groupOptions, ...(typeof opts === 'object' && opts ? opts : {}) }, typeof opts === 'function' ? opts : f); },
+                    group(p, opts, f) { return parent.group(join(p), merge(typeof opts === 'object' ? opts : {}), typeof opts === 'function' ? opts : f); },
                 };
                 if (typeof fn === 'function') fn(builder);
                 return builder;
@@ -828,7 +854,8 @@ class MasterRouter {
                 const authorize = resourceOptions && resourceOptions.authorize;
                 const only = resourceOptions && Array.isArray(resourceOptions.only) ? resourceOptions.only : null;
                 const except = resourceOptions && Array.isArray(resourceOptions.except) ? resourceOptions.except : [];
-                const add = (r) => { if ((!only || only.includes(r.toAction)) && !except.includes(r.toAction)) { r.authorize = authorize; if (resourceOptions && resourceOptions.outputCache !== undefined && ['index', 'show'].includes(r.toAction)) r.outputCache = resourceOptions.outputCache; $that._routes[$that.currentRouteName].routes.push(r); } };
+                const allowAnonymous = !!(resourceOptions && resourceOptions.allowAnonymous);
+                const add = (r) => { if ((!only || only.includes(r.toAction)) && !except.includes(r.toAction)) { r.authorize = allowAnonymous ? undefined : authorize; r.allowAnonymous = allowAnonymous; r.apiVersion = resourceOptions?.apiVersion; r.deprecated = resourceOptions?.deprecated; if (resourceOptions && resourceOptions.outputCache !== undefined && ['index', 'show'].includes(r.toAction)) r.outputCache = resourceOptions.outputCache; $that._routes[$that.currentRouteName].routes.push(r); } };
 
                 add({
                         type: HTTP_METHODS.GET,
@@ -999,15 +1026,16 @@ class MasterRouter {
             throw new TypeError('Route configuration must have a valid root path');
         }
 
-        this.currentRouteName = tools.makeWordId(ROUTER_CONFIG.ROUTE_ID_LENGTH);
+        // A name that is taken would put these routes into the root of another component
+        do {
+            this.currentRouteName = tools.makeWordId(ROUTER_CONFIG.ROUTE_ID_LENGTH);
+        } while(this._routes[this.currentRouteName] !== undefined);
 
-        if(this._routes[this.currentRouteName] === undefined){
-            this._routes[this.currentRouteName] = {
-                root : route.root,
-                isComponent : route.isComponent,
-                routes : []
-            };
-        }
+        this._routes[this.currentRouteName] = {
+            root : route.root,
+            isComponent : route.isComponent,
+            routes : []
+        };
     }
 
     _addMimeList(mimeObject){
@@ -1137,6 +1165,7 @@ class MasterRouter {
                     let actionSucceeded = false;
                     const wrappedAction = errorHandlerMiddleware(
                         async function(...args){
+                            actionBegins(requestObject.response);
                             const returnValue = await action.apply(this, args);
                             actionSucceeded = true;
                             return returnValue;
@@ -1164,6 +1193,7 @@ class MasterRouter {
                                 });
                                 requestObject.response.end(json);
                             }
+                            if (!actionSucceeded) breakOffAnswer(requestObject.response, { actionFailed: true });
                             if (actionSucceeded && !afterActionRan && control.__hasAfterAction(control, requestObject)) {
                                 holdScope(requestObject, whenAnswered(requestObject.response).then(runAfterAction));
                             }
@@ -1230,7 +1260,14 @@ class MasterRouter {
                      // check if before function is avaliable and wait for it to return
                      if(control.__hasBeforeAction(control, requestObject)){
                          holdScope(requestObject, control.__callBeforeAction(control, requestObject, _callEmit)
+                             .then(() => {
+                                 // A filter has ended the request: the action does not start any more
+                                 if (_callEmit.listenerCount(EVENT_NAMES.CONTROLLER) === 0) return;
+                                 performanceTracker.end(requestId);
+                                 _callEmit.removeAllListeners();
+                             })
                              .catch((error) => {
+                                 breakOffAnswer(requestObject.response);
                                  if (!requestObject.response.headersSent && !requestObject.response._headerSent) {
                                      const mcError = handleControllerError(
                                          error,
