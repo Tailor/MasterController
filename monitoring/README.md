@@ -48,7 +48,7 @@ master.pipeline.use(health.middleware());
 |---|---|---|
 | `endpoint` | `'/_health'` | |
 | `includeDetails` | `true` | Adds `memory`, `cpu`, `system` and `checks` to the answer |
-| `authorize` | none | `(ctx) => boolean`; `false` answers `403`. It must answer at once: a promise counts as `true`. |
+| `authorize` | none | `(ctx) => boolean`, or a promise of one; `false` answers `403`. |
 | `timeout` | `5000` | Milliseconds for each check |
 | `cacheTtl` | `5000` | The last answer is given again for so long. `0` turns that off. |
 | `exposeVersion` | `false` | Adds the version of MasterController |
@@ -61,6 +61,8 @@ master.pipeline.use(health.middleware());
     "responseTime": 3
 }
 ```
+
+A check fails when it throws, takes too long, or returns `false` or `{ healthy: false }`.
 
 `200` with `healthy`; `503` with `degraded` when a check fails, or when the memory that Node.js has reserved so far is 90 % full. The second reason says little: Node.js reserves more when it needs it. Do not use this address to
 restart containers.

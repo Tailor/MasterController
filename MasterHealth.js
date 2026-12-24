@@ -16,14 +16,20 @@
  * Readiness turns Unhealthy automatically once master.stop() begins (lifetime.isStopping), so load balancers drain.
  */
 
+import { stringifyEntry } from './error/MasterErrorLogger.js';
+import { toError } from './error/MasterErrorHandler.js';
+
+// A path as the request has it: with a slash in front, without one at its end, without capitals
+const normalizePath = (path) => '/' + String(path).replace(/^\/+|\/+$/g, '').toLowerCase();
+
 const STATUS_CODE = { Healthy: 200, Degraded: 200, Unhealthy: 503 };
 
 export class HealthCheckService {
     constructor(master, options = {}) {
         this.master = master;
-        this.path = options.path === false ? null : (options.path || '/health');
-        this.livePath = options.livePath === false ? null : (options.livePath || '/health/live');
-        this.readyPath = options.readyPath === false ? null : (options.readyPath || '/health/ready');
+        this.path = options.path === false ? null : normalizePath(options.path || '/health');
+        this.livePath = options.livePath === false ? null : normalizePath(options.livePath || '/health/live');
+        this.readyPath = options.readyPath === false ? null : normalizePath(options.readyPath || '/health/ready');
         this.authorize = typeof options.authorize === 'function' ? options.authorize : null;
         this.defaultTimeoutMs = options.timeoutMs || 5000;
         this.includeDetails = options.includeDetails !== false;
@@ -52,7 +58,10 @@ export class HealthCheckService {
             let status = 'Healthy', description = def.description, data;
             if (result === false) status = def.critical ? 'Unhealthy' : 'Degraded';
             else if (result && typeof result === 'object') {
-                if (result.status) status = ['Healthy', 'Degraded', 'Unhealthy'].includes(result.status) ? result.status : (result.status ? 'Healthy' : 'Unhealthy');
+                if (result.status) {
+                    status = ['Healthy', 'Degraded', 'Unhealthy'].includes(result.status) ? result.status : 'Healthy';
+                    if (status === 'Unhealthy' && !def.critical) status = 'Degraded';
+                }
                 else if (result.healthy === false) status = def.critical ? 'Unhealthy' : 'Degraded';
                 if (result.description) description = result.description;
                 if (result.data) data = result.data;
@@ -60,7 +69,7 @@ export class HealthCheckService {
             return { status, durationMs: Date.now() - started, ...(description ? { description } : {}), ...(data ? { data } : {}) };
         } catch (err) {
             clearTimeout(timer);
-            return { status: def.critical ? 'Unhealthy' : 'Degraded', durationMs: Date.now() - started, error: err && err.message };
+            return { status: def.critical ? 'Unhealthy' : 'Degraded', durationMs: Date.now() - started, error: toError(err).message };
         }
     }
 
@@ -79,9 +88,9 @@ export class HealthCheckService {
 
     middleware() {
         const self = this;
-        const send = (res, status, body) => { const json = JSON.stringify(body); res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(json) }); res.end(json); };
+        const send = (res, status, body) => { const json = stringifyEntry(body); res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(json) }); res.end(json); };
         return async function healthChecks(ctx, next) {
-            const p = '/' + String(ctx.pathName || '').replace(/^\/|\/$/g, '');
+            const p = normalizePath(ctx.pathName || '');
             const isLive = self.livePath && p === self.livePath, isReady = self.readyPath && p === self.readyPath, isFull = self.path && p === self.path;
             if (!isLive && !isReady && !isFull) { await next(); return; }
             if (self.authorize && !(await self.authorize(ctx))) { send(ctx.response, 403, { type: 'about:blank', title: 'Forbidden', status: 403 }); return; }

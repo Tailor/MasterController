@@ -394,7 +394,7 @@ if (process.env.NODE_ENV === 'development') {
     if (report.summary.totalComponents > 0) {
       profiler.printReport();
     }
-  }, 300000); // 5 minutes
+  }, 300000).unref(); // 5 minutes. The import alone must not keep a process alive.
 }
 
 export { MasterProfiler,
