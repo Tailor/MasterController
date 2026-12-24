@@ -89,6 +89,9 @@ function __assertCookieAttrValue(attrName, value) {
   }
 }
 
+// A browser ignores a Set-Cookie line with one of these names that has no Secure
+const __NEEDS_SECURE_RE = /^__(Host|Secure)-/i;
+
 // How long the old id of a session still opens it after the timed change of the id:
 // requests that the browser had already sent carry the old cookie.
 const OLD_ID_GRACE_MS = 30000;
@@ -180,9 +183,10 @@ class SessionSecurity {
             if (self.rolling || sessionId !== sentId) self._setCookie(res, sessionId);
           }
         } else {
-          // Invalid or expired session
+          // Invalid or expired session. Only this one: an old id whose time is over must not
+          // end the session that has replaced it.
           if (session) {
-            self._forget(sentId);
+            sessionStore.delete(sessionId);
             logger.warn({
               code: 'MC_SECURITY_SESSION_INVALID',
               message: 'Invalid session detected',
@@ -203,7 +207,7 @@ class SessionSecurity {
         const originalEnd = res.end;
         res.end = (...args) => {
           self._saveSession(req);
-          originalEnd.apply(res, args);
+          return originalEnd.apply(res, args);
         };
       }
 
@@ -294,7 +298,7 @@ class SessionSecurity {
     const newSession = {
       id: newSessionId,
       csrfOwner: newSessionId,   // a token from before the sign-in must not work after it
-      data: { ...old.data },
+      data: { ...(req.session ?? old.data) },   // the request may have assigned a new object
       createdAt: old.createdAt,
       lastAccess: Date.now(),
       expiry: Date.now() + this.maxAge,
@@ -331,7 +335,7 @@ class SessionSecurity {
       data: oldSession.data,
       createdAt: oldSession.createdAt,
       lastAccess: Date.now(),
-      expiry: Date.now() + this.maxAge,
+      expiry: this.rolling ? Date.now() + this.maxAge : oldSession.expiry,
       fingerprint: oldSession.fingerprint,
       regeneratedAt: Date.now()
     };
@@ -367,7 +371,7 @@ class SessionSecurity {
 
     const session = sessionStore.get(this._currentId(req.sessionId));
     if (session) {
-      session.data = req.session;
+      session.data = req.session ?? {};   // the next request must find an object
       const now = Date.now();
       session.lastAccess = now;
       // v2.1.1: when rolling is on, refresh expiry on save. Prior versions
@@ -380,23 +384,26 @@ class SessionSecurity {
     }
   }
 
-  /**
-   * Check if session is valid
-   */
-  _isSessionValid(session, req) {
+  /** Has the time of this session ended? */
+  _isOver(session) {
     const now = Date.now();
     // Check rolling expiry
     if (now > session.expiry) {
-      return false;
+      return true;
     }
     // v2.1.1: absolute cap. A rolling session that keeps getting used
     // could previously live forever — a stolen cookie stayed valid as
     // long as the attacker exercised it. Now sessions are invalid after
     // absoluteMaxAge ms from createdAt.
-    if (this.absoluteMaxAge && session.createdAt
-        && (now - session.createdAt) > this.absoluteMaxAge) {
-      return false;
-    }
+    return Boolean(this.absoluteMaxAge && session.createdAt
+        && (now - session.createdAt) > this.absoluteMaxAge);
+  }
+
+  /**
+   * Check if session is valid
+   */
+  _isSessionValid(session, req) {
+    if (this._isOver(session)) return false;
 
     // Check fingerprint
     if (this.useFingerprint && session.fingerprint) {
@@ -524,6 +531,7 @@ class SessionSecurity {
       if (this.domain) {
         options.push(`Domain=${this.domain}`);
       }
+      if (__NEEDS_SECURE_RE.test(this.cookieName)) options.push('Secure');
 
       __appendSetCookie(res, options.join('; '));
 
@@ -541,8 +549,9 @@ class SessionSecurity {
    * Get session by ID
    */
   getSession(sessionId) {
+    // The clean-up runs once a minute: a session may be over and still be here
     const session = sessionStore.get(this._currentId(sessionId));
-    return session ? session.data : null;
+    return session && !this._isOver(session) ? session.data : null;
   }
 
   /**
@@ -550,7 +559,7 @@ class SessionSecurity {
    */
   touch(sessionId) {
     const session = sessionStore.get(this._currentId(sessionId));
-    if (session) {
+    if (session && !this._isOver(session)) {
       session.lastAccess = Date.now();
       session.expiry = Date.now() + this.maxAge;
     }
@@ -665,6 +674,7 @@ class MasterSessionSecurity {
   init(options = {}) {
     this._options = options;
     this._instance = new SessionSecurity(options);
+    this._instance.bindMaster(this._master);
 
     // Auto-register with pipeline if available
     if (this._master && this._master.pipeline) {
@@ -820,7 +830,7 @@ class MasterSessionSecurity {
 
     cookieOptions.push(`${name}=${encodeURIComponent(value)}`);
 
-    if (options.maxAge) {
+    if (options.maxAge || options.maxAge === 0) {   // 0 removes the cookie
       cookieOptions.push(`Max-Age=${options.maxAge}`);
     }
 
@@ -854,15 +864,21 @@ class MasterSessionSecurity {
    * @param {Object} options - Cookie options (path, domain)
    */
   deleteCookie(response, name, options = {}) {
+    __assertCookieName(name);
+    const path = options.path || '/';
+    __assertCookieAttrValue('Path', path);
+    if (options.domain) __assertCookieAttrValue('Domain', options.domain);
+
     const cookieOptions = [
       `${name}=`,
       'Max-Age=0',
-      `Path=${options.path || '/'}`
+      `Path=${path}`
     ];
 
     if (options.domain) {
       cookieOptions.push(`Domain=${options.domain}`);
     }
+    if (__NEEDS_SECURE_RE.test(name)) cookieOptions.push('Secure');
 
     __appendSetCookie(response, cookieOptions.join('; '));
   }
