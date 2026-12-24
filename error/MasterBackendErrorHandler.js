@@ -4,7 +4,7 @@
  * Version: 1.0.0
  */
 
-import { MasterControllerError } from './MasterErrorHandler.js';
+import { MasterControllerError, toError } from './MasterErrorHandler.js';
 import { logger } from './MasterErrorLogger.js';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -563,6 +563,7 @@ function render500Page(error, requestPath, status = 500) {
  * Handle controller errors
  */
 function handleControllerError(error, controllerName, actionName, requestPath, routeDef = null) {
+  error = toError(error);
   // Build details message with route information if available
   let details = `Action: ${actionName}\nPath: ${requestPath}`;
 
@@ -773,6 +774,26 @@ function handleFileReadError(error, filePath) {
   return mcError;
 }
 
+// What an answer says about its own content. An error page after it has other content.
+const HEADERS_OF_THE_CONTENT = [
+  'Content-Length', 'Content-Encoding', 'Content-Disposition', 'Content-Range', 'Content-Language',
+  'Accept-Ranges', 'Transfer-Encoding', 'Trailer', 'ETag', 'Last-Modified', 'Expires'
+];
+
+/**
+ * Forget the answer that was prepared but not sent, before an error is sent in its place:
+ * with its Content-Length the client waits for ever, with its Cache-Control the error stays in caches.
+ */
+function forgetPreparedAnswer(response) {
+  if (typeof response.hasHeader !== 'function') return;
+  for (const name of HEADERS_OF_THE_CONTENT) {
+    // Only what is there: after a removeHeader('Content-Length') Node.js does not write one itself any more
+    if (response.hasHeader(name)) response.removeHeader(name);
+  }
+  if (response.hasHeader('Cache-Control')) response.setHeader('Cache-Control', 'no-store');
+  if (response.statusMessage) response.statusMessage = ''; // Node.js writes the one of the status
+}
+
 /**
  * Send error response to client
  */
@@ -780,6 +801,7 @@ function sendErrorResponse(response, error, requestPath, request = null) {
   if (!response || response.headersSent) {
     return;
   }
+  forgetPreparedAnswer(response);
 
   const httpCode = BACKEND_ERROR_CODES[error.code]?.httpCode || 500;
   const isNotFound = httpCode === 404;
@@ -835,4 +857,5 @@ export { BACKEND_ERROR_CODES,
   handleRoutingError,
   handleTemplateError,
   handleFileReadError,
+  forgetPreparedAnswer,
   sendErrorResponse };
