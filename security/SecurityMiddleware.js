@@ -119,7 +119,8 @@ class SecurityMiddleware {
 
         // CSRF config
         this.csrfCookieName = options.csrfCookieName || '_csrf';
-        this.csrfHeaderName = options.csrfHeaderName || 'x-csrf-token';
+        // Node.js gives the names of headers in lower case
+        this.csrfHeaderName = (options.csrfHeaderName || 'x-csrf-token').toLowerCase();
         this.csrfTokenExpiry = options.csrfTokenExpiry || 3600000; // 1 hour
 
         // CORS config
@@ -338,7 +339,8 @@ class SecurityMiddleware {
             result = { allowed: false, triggered: false, remaining: 0, resetAt: record.blockExpiry };
         } else {
             record.blocked = false;
-            record.requests = record.requests.filter(ts => ts > now - this.rateLimitWindow);
+            // A time after now is from before the clock was set back
+            record.requests = record.requests.filter(ts => ts > now - this.rateLimitWindow && ts <= now);
             if (record.requests.length >= this.rateLimitMax) {
                 const offenseCount = (this._offenses.get(identifier) || 0) + 1;
                 this._offenses.set(identifier, offenseCount);
@@ -369,10 +371,13 @@ class SecurityMiddleware {
 
     _evictOldest(store) {
         // Enforce the LRU cap. Map iteration is insertion order, so the first
-        // key is the least recently touched.
-        while (store.size > this.rateLimitStoreMax) {
-            const { value: oldest, done } = this._keys(store).next();
-            if (done) return;
+        // key is the least recently touched. In a shared store only the keys of
+        // this limiter count: the others are not its to delete.
+        if (store.size <= this.rateLimitStoreMax) return;
+        const own = sharedRateLimitStore ? [...this._keys(store)] : store.keys();
+        let tooMany = (sharedRateLimitStore ? own.length : store.size) - this.rateLimitStoreMax;
+        for (const oldest of own) {
+            if (tooMany-- <= 0) return;
             store.delete(oldest);
             this._offenses.delete(String(oldest).slice(this._keyPrefix().length));
         }
@@ -534,7 +539,11 @@ class SecurityMiddleware {
 
     _getQueryParam(url, param) {
         const match = url.match(new RegExp(`[?&]${param}=([^&]*)`));
-        return match ? decodeURIComponent(match[1]) : null;
+        try {
+            return match ? decodeURIComponent(match[1]) : null;
+        } catch {
+            return null; // broken percent-encoding
+        }
     }
 
     // ---------------- Cleanup ----------------
