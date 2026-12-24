@@ -282,7 +282,7 @@ Files and folders whose name starts with a dot are not served (except `.well-kno
 master.trustedProxies = ['127.0.0.1', '::1', '10.0.0.0/8'];
 ```
 
-The rate limiter `pipelineRateLimit()` does not read this list. It has an option `trustedProxies` of its own, see [Reverse Proxy Configuration](#reverse-proxy-configuration-v204).
+The rate limiter `pipelineRateLimit()` reads this list too, unless you give it an option `trustedProxies` of its own, see [Reverse Proxy Configuration](#reverse-proxy-configuration-v204).
 
 **If you don't have a reverse proxy:** nothing to do.
 
@@ -1787,7 +1787,7 @@ Without any setting, a request has at most:
 - **100 MB in all files together**
 - 1,000 form fields with 20 MB together
 
-A request over one of these limits is answered with `413`, and the action does not run. Empty files are refused with `400`.
+A request over one of these limits is answered with `413`, and the action does not run. Empty files are refused with `400`. A file input in which the visitor chose nothing is not a file: it is left out of `files`.
 
 #### Request Body Size Limits
 

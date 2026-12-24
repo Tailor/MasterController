@@ -59,6 +59,18 @@ class RequestError extends Error {
     }
 }
 
+// Items of a list in a form, for qs. It makes an object with the keys 0, 1, 2 … of a longer one.
+const ARRAY_LIMIT = 20;
+
+/** Make those objects lists again. One with a gap in its keys (`qty[37]=2`) is no list and stays as it is. */
+function restoreLists(value) {
+    if (!value || typeof value !== 'object') return value;
+    const keys = Object.keys(value);
+    for (const key of keys) value[key] = restoreLists(value[key]);
+    if (Array.isArray(value) || keys.length <= ARRAY_LIMIT || keys.some((key, i) => key !== String(i))) return value;
+    return Object.values(value);
+}
+
 /** Read what is left of the body of a request and drop it, until the client leaves or the time is over. */
 function drain(request) {
     if (typeof request.resume !== 'function' || request.readableEnded || request.destroyed) return;
@@ -384,7 +396,15 @@ class MasterRequest{
                                     fields : Object.create(null)
                                 };
 
-                                const form = new IncomingForm($that.options.formidable);
+                                // An empty file is refused below: formidable cannot tell it from an input without a file
+                                const { allowEmptyFiles = false, minFileSize = 1 } = $that.options.formidable;
+                                const form = new IncomingForm({ ...$that.options.formidable, allowEmptyFiles: true, minFileSize: 0 });
+                                // A part without a file name is a field, whatever its type (RFC 7578). .NET and
+                                // Java send `Content-Type: text/plain` with every field.
+                                form.onPart = (part) => {
+                                    if (part.originalFilename === null) part.mimetype = null;
+                                    return form._handlePart(part);
+                                };
 
                                 // Track uploaded files for cleanup on error
                                 const uploadedFiles = [];
@@ -413,6 +433,17 @@ class MasterRequest{
                                 });
 
                                 form.on('file', function(field, file) {
+                                    // What a browser sends for an <input type="file"> in which nothing was chosen
+                                    if (file.size === 0 && !file.originalFilename) {
+                                        discard(file);
+                                        return;
+                                    }
+                                    if (file.size === 0 ? !allowEmptyFiles : file.size < minFileSize) {
+                                        refuseUpload(Object.assign(new Error(file.size === 0
+                                            ? 'options.allowEmptyFiles is false, file size should be greater than 0'
+                                            : `options.minFileSize (${minFileSize} bytes) inferior, received ${file.size} bytes of file data`), { httpCode: 400 }));
+                                        return;
+                                    }
                                     file.extension = file.name === undefined ? path.extname(file.originalFilename) : path.extname(file.name);
 
                                     // CRITICAL: Track total uploaded size across all files
@@ -881,8 +912,9 @@ class MasterRequest{
               allowPrototypes: false,
               parameterLimit: 1000,
               depth: 5,
-              arrayLimit: 20
+              arrayLimit: ARRAY_LIMIT
           });
+          for (const key of Object.keys(buff)) buff[key] = restoreLists(buff[key]);
           // Preserve raw body for signature verification
           buff._rawBody = buffer;
           func(buff);
