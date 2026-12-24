@@ -12,6 +12,8 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
+import { types } from 'node:util';
+import { stringifyEntry } from './error/MasterErrorLogger.js';
 
 export const LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'critical', 'none'];
 const LEVEL_RANK = Object.fromEntries(LEVELS.map((l, i) => [l, i]));
@@ -27,14 +29,11 @@ const storage = new AsyncLocalStorage();   // scope stack: [{...state}, ...]
 /** Render "{name}" placeholders from props (message templates, like Microsoft.Extensions.Logging). */
 function render(template, props) {
     if (typeof template !== 'string' || !props || typeof props !== 'object') return String(template);
-    return template.replace(/\{(\w+)\}/g, (m, k) => (props[k] === undefined ? m : (typeof props[k] === 'object' ? JSON.stringify(props[k]) : String(props[k]))));
+    return template.replace(/\{(\w+)\}/g, (m, k) => (props[k] === undefined ? m : (typeof props[k] === 'object' ? stringifyEntry(props[k]) : String(props[k]))));
 }
 
-function serializeError(err) {
-    if (!err) return undefined;
-    if (!(err instanceof Error)) return err;
-    return { name: err.name, message: err.message, stack: err.stack, code: err.code, ...(err.cause ? { cause: serializeError(err.cause) } : {}) };
-}
+// Also an error of another realm, such as one of vm
+const isError = (value) => value instanceof Error || types.isNativeError(value);
 
 // ---------------------------------------------------------------------------
 // Providers
@@ -49,11 +48,11 @@ export function consoleProvider({ json = process.env.NODE_ENV === 'production', 
         name: 'console',
         write(entry) {
             const out = LEVEL_RANK[entry.level] >= LEVEL_RANK.error ? errStream : stream;
-            if (json) { out.write(JSON.stringify(entry) + '\n'); return; }
+            if (json) { out.write(stringifyEntry(entry) + '\n'); return; }
             const c = colors && out.isTTY ? COLORS[entry.level] || '' : '';
             const r = c ? RESET : '';
-            const scope = entry.scope && Object.keys(entry.scope).length ? ' ' + JSON.stringify(entry.scope) : '';
-            const props = entry.properties && Object.keys(entry.properties).length ? ' ' + JSON.stringify(entry.properties) : '';
+            const scope = entry.scope && Object.keys(entry.scope).length ? ' ' + stringifyEntry(entry.scope) : '';
+            const props = entry.properties && Object.keys(entry.properties).length ? ' ' + stringifyEntry(entry.properties) : '';
             const err = entry.error ? `\n  ${entry.error.stack || entry.error.message || entry.error}` : '';
             out.write(`${c}[${entry.timestamp}] ${entry.level.toUpperCase().padEnd(8)}${r} ${entry.category}: ${entry.message}${scope}${props}${err}\n`);
         },
@@ -76,7 +75,9 @@ export class LoggerFactory {
      */
     constructor(opts = {}) {
         this._configuration = opts.configuration || null;
-        this._defaultLevel = normalizeLevel(opts.minimumLevel || 'info');
+        this._codeDefault = normalizeLevel(opts.minimumLevel || 'info');   // what the configuration does not say
+        this._codeRules = [];
+        this._defaultLevel = this._codeDefault;
         this._rules = [];                  // [{ prefix, level }], longest prefix wins
         this._providers = [];
         this._loggers = new Map();
@@ -93,19 +94,26 @@ export class LoggerFactory {
         if (!cfg) return this;
         const section = (typeof cfg.getSection === 'function' ? cfg.getSection('Logging:LogLevel') : null) || {};
         const rules = [];
+        this._defaultLevel = this._codeDefault;
         for (const [k, v] of Object.entries(section)) {
             if (k.toLowerCase() === 'default') this._defaultLevel = normalizeLevel(v);
             else rules.push({ prefix: k, level: normalizeLevel(v) });
         }
         const min = typeof cfg.get === 'function' ? cfg.get('Logging:MinimumLevel') : undefined;
         if (min) this._defaultLevel = normalizeLevel(min);
-        this._rules = rules;
+        // Set in code, and not named by the configuration: they stay
+        const named = new Set(rules.map(r => r.prefix.toLowerCase()));
+        this._rules = [...rules, ...this._codeRules.filter(r => !named.has(r.prefix.toLowerCase()))];
         return this;
     }
 
     setMinimumLevel(level, categoryPrefix) {
-        if (categoryPrefix) { this._rules = this._rules.filter(r => r.prefix.toLowerCase() !== categoryPrefix.toLowerCase()); this._rules.push({ prefix: categoryPrefix, level: normalizeLevel(level) }); }
-        else this._defaultLevel = normalizeLevel(level);
+        if (categoryPrefix) {
+            const rule = { prefix: categoryPrefix, level: normalizeLevel(level) };
+            const withRule = (rules) => [...rules.filter(r => r.prefix.toLowerCase() !== categoryPrefix.toLowerCase()), rule];
+            this._rules = withRule(this._rules);
+            this._codeRules = withRule(this._codeRules);
+        } else this._defaultLevel = this._codeDefault = normalizeLevel(level);
         return this;
     }
     levelFor(category) {
@@ -150,14 +158,20 @@ export class LoggerFactory {
     _redactValue(key, value, parents = []) {
         if (this.redact.has(String(key).toLowerCase())) return '[REDACTED]';
         if (!value || typeof value !== 'object' || value instanceof Date || ArrayBuffer.isView(value)) return value;
-        if (value instanceof Error) return serializeError(value);
-        if (typeof value.toJSON === 'function') value = value.toJSON();
-        if (!value || typeof value !== 'object') return value;
         if (parents.includes(value)) return '[Circular]';
         const path = [...parents, value];
-        if (Array.isArray(value)) return value.map((item) => this._redactValue('', item, path));
+        if (isError(value)) return { name: value.name, message: value.message, stack: value.stack, code: value.code, ...(value.cause ? { cause: this._redactValue('cause', value.cause, path) } : {}) };
+        if (typeof value.toJSON === 'function') {
+            value = value.toJSON();
+            if (!value || typeof value !== 'object') return value;
+            if (parents.includes(value)) return '[Circular]';
+            path.push(value);
+        }
+        // A getter or a toJSON() that throws costs its own value and not the line
+        const read = (k, get) => { try { return this._redactValue(k, get(), path); } catch (e) { return `[unreadable: ${e?.message}]`; } };
+        if (Array.isArray(value)) return value.map((item) => read('', () => item));
         const out = {};
-        for (const [k, v] of Object.entries(value)) out[k] = this._redactValue(k, v, path);
+        for (const k of Object.keys(value)) out[k] = read(k, () => value[k]);
         return out;
     }
 
@@ -170,7 +184,7 @@ export class LoggerFactory {
             category,
             message: render(message, properties),   // a secret in "{password}" stays out of the text as well
             properties,
-            error: serializeError(error),
+            error: error ? this._redactValue('', error) : undefined,
             scope: this._redactValue('', LoggerFactory.currentScope()),
         };
         const scopeKeys = Object.keys(entry.scope);
@@ -180,7 +194,8 @@ export class LoggerFactory {
         for (const fn of this._enrichers) { try { Object.assign(entry, fn(entry) || {}); } catch (_) { /* ignore */ } }
         for (const p of this._providers) {
             if (p.minimumLevel && LEVEL_RANK[level] < LEVEL_RANK[normalizeLevel(p.minimumLevel)]) continue;
-            try { p.write(entry); } catch (_) { /* a broken sink must not break the app */ }
+            // A broken sink must not break the app, whether it throws or rejects
+            try { p.write(entry)?.catch?.(() => {}); } catch (_) { /* see above */ }
         }
     }
 }
@@ -197,9 +212,19 @@ export class Logger {
         const l = normalizeLevel(level);
         if (!this.isEnabled(l)) return;
         let props, error;
-        if (a instanceof Error) { error = a; props = b && typeof b === 'object' ? b : undefined; }
-        else { props = a && typeof a === 'object' ? a : undefined; error = b instanceof Error ? b : undefined; }
-        this._factory._emit(this.category, l, message, props, error);
+        if (isError(a)) { error = a; props = b && typeof b === 'object' ? b : undefined; }
+        else {
+            props = a && typeof a === 'object' ? a : undefined;
+            error = isError(b) ? b : undefined;
+            // `throw 'no such file'`: what was caught is not always an Error
+            if (!error && LEVEL_RANK[l] >= LEVEL_RANK.error) error = [b, a].find((value) => value && typeof value !== 'object');
+        }
+        try {
+            this._factory._emit(this.category, l, message, props, error);
+        } catch (failure) {
+            // Whoever writes a line is not to fail because of it
+            this._factory._emit(this.category, l, `a line that cannot be written: ${failure?.message}`);
+        }
     }
     trace(m, a, b) { this.log('trace', m, a, b); }
     debug(m, a, b) { this.log('debug', m, a, b); }
@@ -260,8 +285,13 @@ export function requestLoggingScope(factory, { logRequests = true, category = 'R
             } finally {
                 if (logRequests && logger.isEnabled('info')) {
                     const res = ctx.response;
-                    const finish = () => logger.info('{method} {path} -> {status} in {durationMs}ms', { method: (ctx.type || '').toUpperCase(), path: '/' + (ctx.pathName || ''), status: res ? res.statusCode : undefined, durationMs: Date.now() - started });
-                    if (res && typeof res.once === 'function' && !res.writableEnded) res.once('finish', finish); else finish();
+                    const about = () => ({ method: (ctx.type || '').toUpperCase(), path: '/' + (ctx.pathName || ''), status: res ? res.statusCode : undefined, durationMs: Date.now() - started });
+                    const finish = () => logger.info('{method} {path} -> {status} in {durationMs}ms', about());
+                    // The client has left before its answer was complete: there is no 'finish'
+                    const left = () => { if (!res.writableFinished) logger.info('{method} {path} -> the client left after {durationMs}ms', { ...about(), aborted: true }); };
+                    if (!res || typeof res.once !== 'function' || res.writableEnded) finish();
+                    else if (res.destroyed) left();
+                    else { res.once('finish', finish); res.once('close', left); }
                 }
             }
         });
