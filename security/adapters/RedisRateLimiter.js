@@ -49,13 +49,13 @@ class RedisRateLimiter {
     }
 
     this.redis = redisClient;
+    // An option that is undefined has its default
     this.options = {
-      prefix: options.prefix || 'mastercontroller:ratelimit:',
-      points: options.points || 100,           // Max requests
-      duration: options.duration || 60,        // Time window in seconds
-      blockDuration: options.blockDuration || 0, // Block duration on exceed (0 = no block)
-      execEvenly: options.execEvenly || false, // Spread requests evenly over duration
-      ...options
+      ...options,
+      prefix: options.prefix ?? 'mastercontroller:ratelimit:',
+      points: options.points ?? 100,           // Max requests
+      duration: options.duration ?? 60,        // Time window in seconds
+      blockDuration: options.blockDuration ?? 0 // Block duration on exceed (0 = no block)
     };
 
     logger.info({
@@ -169,6 +169,9 @@ class RedisRateLimiter {
             blockDuration: this.options.blockDuration,
             blockedUntil: new Date(blockUntil).toISOString()
           });
+
+          // The block ends later than the window
+          return { allowed: false, remaining: 0, resetAt: blockUntil, blocked: true };
         } else {
           logger.warn({
             code: 'MC_RATELIMIT_EXCEEDED',

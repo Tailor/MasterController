@@ -55,7 +55,7 @@ master.timeout.setRouteTimeout('/api/*/export', 300_000);      // `*` in the mid
 master.timeout.setRouteTimeout(/^reports\/\d+$/, 600_000);     // a RegExp sees the path without its first slash
 ```
 
-The **first** entry that matches wins, in the order in which you added them. In the example above `/api/v1/export` gets 30 seconds, because `/api/*` comes first:
+Capitals make no difference. The **first** entry that matches wins, in the order in which you added them. In the example above `/api/v1/export` gets 30 seconds, because `/api/*` comes first:
 add the narrow ones before the wide ones. A path without `*` also matches everything below it: `'/admin'` includes `/admin/reports`.
 
 ### What the client gets

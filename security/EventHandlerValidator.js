@@ -188,7 +188,7 @@ class EventHandlerValidator {
       const validArgPatterns = [
         /^[0-9]+$/, // numbers
         /^[0-9]+\.[0-9]+$/, // decimals
-        /^["'].*["']$/, // strings
+        /^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/, // one string: no quote inside, 'a'+code+'b' is not one
         /^`.*`$/, // template strings (limited)
         /^true$/, // boolean true
         /^false$/, // boolean false

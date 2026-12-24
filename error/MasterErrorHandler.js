@@ -6,6 +6,23 @@
 
 import path from 'node:path';
 
+/**
+ * What was thrown, as an error. `throw null` and `throw 'text'` are allowed in JavaScript, and an
+ * error handler that reads `error.message` of null fails itself.
+ */
+function toError(thrown) {
+  if (thrown && typeof thrown === 'object' && typeof thrown.message === 'string') return thrown;
+  let text = typeof thrown === 'string' ? thrown : null;
+  if (thrown && typeof thrown === 'object') {
+    // Its names only: nobody has checked its values for passwords
+    text = `an object with ${Object.keys(thrown).join(', ') || 'nothing in it'}`;
+  }
+  const error = new Error(text ?? String(thrown));
+  error.stack = undefined; // would lead here, not to the place of the throw
+  if (typeof thrown?.code === 'string') error.code = thrown.code;
+  return error;
+}
+
 // ANSI color codes for terminal output
 const colors = {
   reset: '\x1b[0m',
@@ -228,7 +245,7 @@ class MasterControllerError extends Error {
     if (this.suggestions && this.suggestions.length > 0) {
       output += `\n${green}${bright}Did you mean?${reset}\n`;
       this.suggestions.forEach(suggestion => {
-        output += `  ${green}→${reset} ${suggestion}\n`;
+        output += `  ${green}→${reset} ${suggestion?.path ?? suggestion}\n`; // a route or a text
       });
     }
 
@@ -238,7 +255,7 @@ class MasterControllerError extends Error {
     }
 
     // Original error stack (in development)
-    if (this.originalError && process.env.NODE_ENV !== 'production') {
+    if (this.originalError?.stack && process.env.NODE_ENV !== 'production') {
       output += `\n${dim}Original Error:${reset}\n${dim}${this.originalError.stack}${reset}\n`;
     }
 
@@ -416,7 +433,7 @@ class MasterControllerError extends Error {
       <div class="section">
         <div class="section-title">Did you mean?</div>
         <ul class="suggestions">
-          ${this.suggestions.map(s => `<li>${this.escapeHtml(s)}</li>`).join('')}
+          ${this.suggestions.map(s => `<li>${this.escapeHtml(s?.path ?? s)}</li>`).join('')}
         </ul>
       </div>
       ` : ''}
@@ -481,6 +498,7 @@ class MasterControllerError extends Error {
 
 // Export utilities
 export { MasterControllerError,
+  toError,
   ERROR_CODES,
   findSimilarStrings,
   levenshteinDistance,

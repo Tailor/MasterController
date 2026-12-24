@@ -375,10 +375,10 @@ master.pipeline.map('/login', (login) => login.use(signIns.middleware()));
 
 - `points` requests in `duration` seconds, then `429` with `Retry-After`; with `blockDuration` for that many seconds. Give each limit a `prefix` of its own.
 - It counts the visitor's address, read through `master.trustedProxies`. `middleware({ keyGenerator: (ctx) => … })` counts something else.
-- While Redis cannot be reached, every request is let through, and the log has `MC_RATELIMIT_MIDDLEWARE_ERROR`.
+- While Redis cannot be reached, every request is let through, and the log has `MC_RATELIMIT_ERROR`.
 - By hand: `const { allowed, remaining, resetAt } = await signIns.consume(email)`.
 
-The middleware of `RedisCSRFStore` keeps one token for each session. A write needs it in the header `X-CSRF-Token`, the field `_csrf` or the query `?_csrf=`, otherwise it gets `403`; when Redis cannot be reached, `500`. An action gives the token out with
+The middleware of `RedisCSRFStore` keeps one token for each session. A write needs it in the header `X-CSRF-Token`, the field `_csrf` or the query `?_csrf=`, otherwise it gets `403`, also while Redis cannot be reached (`MC_CSRF_VALIDATE_ERROR` in the log). An action gives the token out with
 `await tokens.get(obj.request.sessionId)`. Sessions are in one process, so with several processes a visitor must reach the same one anyway.
 
 By hand it works without a session, for example with the id of the signed-in user, on every process:
@@ -405,7 +405,6 @@ These lines are written by the [error logger](../error/README.md#the-log).
 | `MC_SECURITY_RATE_LIMIT_EXCEEDED` | A request of a blocked address |
 | `MC_SECURITY_HTTPS_REQUIRED` | A plain request in production |
 | `MC_SECURITY_PATH_TRAVERSAL`, `MC_SECURITY_DOTFILE_BLOCKED`, `MC_SECURITY_EXTENSION_BLOCKED`, `MC_SECURITY_SYMLINK_BLOCKED` | A file that is not served |
-
 | `MC_REQ_BODY_TOO_LARGE`, `MC_REQ_UPLOAD_REFUSED` | A body or an upload over its limit, answered with `413` |
 | `MC_REQ_REFUSED` | A header that is not valid, such as a `Content-Type` that cannot be read (`400`), or one that is too long (`431`) |
 | `MC_REQ_ABORTED`, `MC_REQ_UPLOAD_ABORTED` | The client left before its body was complete. Nothing ran. |

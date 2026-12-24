@@ -7,6 +7,7 @@ import nodePath from 'node:path';
 import { handleControllerError, handleRoutingError, sendErrorResponse } from './MasterBackendErrorHandler.js';
 import { logger } from './MasterErrorLogger.js';
 import { handleFileReadError } from './MasterBackendErrorHandler.js';
+import { toError } from './MasterErrorHandler.js';
 
 const isDevelopment = process.env.NODE_ENV !== 'production' && process.env.master === 'development';
 
@@ -67,7 +68,7 @@ function errorHandlerMiddleware(handler, controllerName, actionName) {
         method: requestObject.type,
         duration,
         originalError: error,
-        stack: error.stack
+        stack: toError(error).stack
       });
 
       // Don't re-throw - error has been handled
@@ -95,9 +96,9 @@ function requestLoggerMiddleware() {
       }
     });
 
-    // Continue to next middleware
+    // Continue to next middleware. Its promise is given back: whoever waits for this one waits for all of it.
     if (typeof next === 'function') {
-      next();
+      return next();
     }
   };
 }
@@ -185,10 +186,21 @@ function extractUserCodeContext(stack) {
  *   (pm2 / systemd / K8s), an exit-loop from repeatedly-triggered exceptions
  *   is a DoS surface, but so is continuing execution with a corrupted heap.
  */
+// Set by the last call of setupGlobalErrorHandlers()
+let exitOnUncaught = true;
+let handlersInstalled = false;
+
 function setupGlobalErrorHandlers(options = {}) {
-  const exitOnUncaught = options.exitOnUncaught !== false;
+  exitOnUncaught = options.exitOnUncaught !== false;
+  // Once for the process. The import of the framework calls this, and setupServer() again with the option:
+  // a second set of handlers would write everything twice, and the first one would end the process.
+  if (handlersInstalled) return;
+  handlersInstalled = true;
+
   // Handle uncaught exceptions
-  process.on('uncaughtException', (error) => {
+  process.on('uncaughtException', (thrown) => {
+    const error = toError(thrown);
+
     // EPIPE/stream errors from logging itself — do not recurse
     if (error.code === 'EPIPE' || error.code === 'ERR_STREAM_DESTROYED') {
       try { process.stderr.write(`[MasterController] Stream error suppressed: ${error.code}\n`); } catch (_) {}
@@ -261,7 +273,8 @@ function setupGlobalErrorHandlers(options = {}) {
   });
 
   // Handle unhandled promise rejections
-  process.on('unhandledRejection', (reason, promise) => {
+  process.on('unhandledRejection', (rejected) => {
+    const reason = toError(rejected);
     try { process.stderr.write(`[MasterController] Unhandled Rejection: ${reason}\n`); } catch (_) {}
 
     // Extract context from stack trace if available
@@ -370,6 +383,14 @@ function readFileWithinRoot(fs, filePath, allowedRoot, encoding = 'utf8') {
     return { success: false, content: null, error: err };
   }
   try {
+    // A folder on the way may be a link as well
+    const realRoot = fs.realpathSync(resolvedRoot);
+    const realFolder = fs.realpathSync(nodePath.dirname(resolvedTarget));
+    if (resolvedTarget !== resolvedRoot && realFolder !== realRoot && !realFolder.startsWith(realRoot.endsWith(nodePath.sep) ? realRoot : realRoot + nodePath.sep)) {
+      const err = new Error(`Refused to read outside allowedRoot: ${filePath}`);
+      err.code = 'MC_ERR_READ_OUT_OF_ROOT';
+      return { success: false, content: null, error: err };
+    }
     const stat = fs.lstatSync(resolvedTarget);
     if (stat.isSymbolicLink()) {
       const err = new Error(`Refused to read symlink: ${resolvedTarget}`);

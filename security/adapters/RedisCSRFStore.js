@@ -42,11 +42,12 @@ class RedisCSRFStore {
     }
 
     this.redis = redisClient;
+    // An option that is undefined has its default
     this.options = {
-      prefix: options.prefix || 'mastercontroller:csrf:',
-      ttl: options.ttl || 3600, // 1 hour default
-      tokenLength: options.tokenLength || 32,
-      ...options
+      ...options,
+      prefix: options.prefix ?? 'mastercontroller:csrf:',
+      ttl: options.ttl ?? 3600, // 1 hour default
+      tokenLength: options.tokenLength ?? 32
     };
 
     logger.info({
