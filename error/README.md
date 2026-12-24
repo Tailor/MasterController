@@ -282,6 +282,7 @@ Codes that you find in the log or in an answer:
 | `MC_ERR_ROUTE_NOT_FOUND` | No route for this path and method. `404`. |
 | `MC_ERR_UNCAUGHT_EXCEPTION`, `MC_ERR_UNHANDLED_REJECTION` | [Errors outside of a request](#errors-outside-of-a-request) |
 | `MC_ERR_INVALID_REDIRECT` | `redirectTo()` got an address that it refuses. |
+| `MC_SCOPE_CLOSE_FAILED` | The `close()` of a scoped service failed. The answer was sent already, and the other services are closed all the same. |
 | `MC_WARN_SLOW_REQUEST` | An action took longer than a second. |
 | `MC_REQUEST_TIMEOUT` | [Request timeout](../docs/timeout-and-error-handling.md#request-timeouts). `504`. |
 | `MC_SECURITY_…` | [Security](../security/README.md#log-codes) |

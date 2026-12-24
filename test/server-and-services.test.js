@@ -91,16 +91,34 @@ test('start() with a server that already listens knows its port', async () => {
     await app.stop();
 });
 
-test('a scope closes its services in the reverse order', async () => {
+test('a scope closes a service before those that it uses, whichever was used first', async () => {
+    for (const uses of [(scope) => [scope.repo, scope.audit, scope.db], (scope) => [scope.db, scope.audit, scope.repo]]) {
+        const closed = [];
+        const use = (db, who) => { assert.ok(!closed.includes('db'), `${who} still needs the database`); closed.push(who); };
+        const app = new MasterControl();
+        app.addScoped('db', class Db { close() { closed.push('db'); } });
+        app.addScoped('repo', class Repo { constructor(scope) { this.db = scope.db; } close() { use(this.db, 'repo'); } });
+        app.addScoped('audit', class Audit { constructor(scope) { this.scope = scope; } async close() { use(this.scope.db, 'audit'); } });
+        const scope = app.createScope();
+        uses(scope);
+        await scope.dispose();
+        await scope.dispose();
+        assert.equal(closed.at(-1), 'db');
+        assert.equal(closed.length, 3);
+    }
+});
+
+test('a scoped service that got another one later goes first, and one that cannot close is in the log', async () => {
     const closed = [];
     const app = new MasterControl();
-    app.addScoped('db', class Db { close() { closed.push('db'); } });
-    app.addScoped('repo', class Repo { close() { closed.push('repo'); } });
+    app.addScoped('audit', class Audit { close() { closed.push(this.db.open ? 'audit' : 'audit without a database'); throw new Error('the last lines are lost'); } });
+    app.addScoped('db', class Db { open = true; close() { this.open = false; closed.push('db'); } });
     const scope = app.createScope();
-    assert.ok(scope.db && scope.repo);
+    scope.audit.db = scope.db;
+    logged.length = 0;
     await scope.dispose();
-    await scope.dispose();
-    assert.deepEqual(closed, ['repo', 'db']);
+    assert.deepEqual(closed, ['audit', 'db']);
+    assert.deepEqual(logged.map(({ code, message, details }) => [code, message, details?.error]), [['MC_SCOPE_CLOSE_FAILED', 'Closing the scoped service Audit failed', 'the last lines are lost']]);
 });
 
 test('a second addTransient() with a name replaces the first', () => {

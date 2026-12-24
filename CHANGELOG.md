@@ -13,6 +13,7 @@
 - **An `authorize()` that returns a promise**, for the health address or the metrics, let everybody in.
 - **`pipeline.map()` with a RegExp that has the flag `g`** guarded every second request, `map('/')` did not hold for a home page with a query, and a path with letters outside ASCII or with capitals was not found.
 - **A route with `authorize` inside a group with `allowAnonymous`** was open. `roles: []` let everybody in who had signed in; it lets nobody in.
+- **A scheme of your own that returns `auth.anonymous()`** counted as signed in. It answers `401` now.
 - **`redirectTo()`** went to another host for an address such as `//evil.example` when a tab or a space stood before it.
 - **`readFileWithinRoot()` and the static files** followed a folder that is a link out of the root.
 - **The output cache** could give the page of one address, host or user to another one in rare cases.
@@ -22,17 +23,27 @@
 ### What an app may have to change
 
 - **An action that fails after it has sent its headers closes the connection.** The browser then knows that the answer is not whole. Before, it waited, or took half a file for the file.
-- **`POST`, `PUT` and `DELETE` to the path of a static file reach your routes.** Before, they got the file.
+  A filter or a middleware that fails beside a long answer does not touch it.
+- **`POST`, `PUT`, `DELETE` and `OPTIONS` to the path of a static file reach your routes.** Before, they got the file.
 - **A folder in `public/` that is a symbolic link gives `404`**, as a file that is one always did. `public/` itself, or `master.staticRoot`, may be a link.
+- **Two fields with one name are a list in a form with files too**, as they were in every other form. Before, the last one counted, also with a hidden field before a checkbox.
+- **An empty part of an address is no value**: `/things//edit` does not fit `/things/:id/edit` any more and is `404`. Before, the action ran with an empty `id`.
 - **A list of more than 20 values in a form is a list**, not an object with numbers as keys. More fields than `formidable.maxFields` (1,000) are refused with `413`, also in a form without files; before, the rest was missing.
 - **A file input in which nothing was chosen** is left out of `files`, and the form is accepted.
 - **Model binding is stricter**: a whole number over 2^53, a day that does not exist (30 February), a text such as `"3 apples"` for a date, and a list for an `enum` are refused with `400`. A route id over 2^53 is `404`.
+  `maxLength` and `pattern` also hold for `email`, `url` and `uuid`, and an unknown type in `items` is an error when the schema is read.
+- **A list in `required` of an object inside another one names its fields**, as in JSON Schema. Before, it made the object itself required and did not look at the fields. An object that has to be
+  there belongs in the `required` list of the one around it.
 - **People who signed in with one of two cookie schemes that share a secret** sign in once more. An empty list of secrets stops the start.
 - **`expiresIn: 0` is a token whose time is over**, and `ttlMs: 0` an entry that is not kept. Before, both were the default.
 - **Sessions with `rolling: false` end at `maxAge`**, and `getSession()` does not return one that has ended. With `useFingerprint` behind a proxy, the address is that of the visitor.
 - **`exitOnUncaughtException = false` keeps the process running.** Before, it had no effect. An uncaught error is in the log once.
 - **A health check that is not critical** makes the app `Degraded` with `200` and no longer `Unhealthy`. A check that returns `false` has failed. The memory check compares with what Node.js may take, not with what it has reserved so far.
 - **A number with zeros in front from the environment**, such as `ZIP=01234`, stays a text.
+- **Scoped services close in another order**: a service goes before those that its constructor has read, and a class that takes no scope, such as a database context, goes last. Before, the one that was used
+  first went first, and a service that still had to write in its `close()` found the database closed. A `close()` that fails is in the log as `MC_SCOPE_CLOSE_FAILED`.
+- **`setCookie()` with `maxAge: 0` removes the cookie**, and `deleteCookie()` throws for a name or a path that no cookie can have, as `setCookie()` does.
+- **`outputCache.evict(request)` removes the copy of the host of that request.** For all of them, give the route a tag and call `evictByTag()`.
 - **Two routes to one action have an `operationId` of their own** in the OpenAPI document. Clients that you generate from it can get another name for the second one.
 - What is in the output cache of Redis is not found after the update: its keys are others. It fills again by itself.
 
@@ -44,7 +55,7 @@
 ### Also repaired
 
 - **Answers:** a redirect keeps its query, hash and letters; `redirectToAction()` keeps the language and the version; `returnJson()` without a value writes `null`; `204` and `304` announce no body; an error page has nothing of the answer that was prepared before; an action or a middleware may throw anything, also `null`.
-- **Forms:** two fields with one name are a list in a form with files too, an address may have more than 1,000 values, and a JSON body that is only a value says so.
+- **Forms:** an address may have more than 1,000 values, and a JSON body that is only a value says so.
 - **Compression:** a part that is written arrives at once, `q=0` is heard, a slow client is waited for, and a compressed answer does not offer its parts.
 - **Caches:** what is loaded while its entry is removed is not kept, a store that is away does not fail the app, and a short entry in Redis does not shorten the life of its tag.
 - **Sessions:** a request that comes late with the old id does not end the session, `request.session = null` empties it, and `destroy()` removes a `__Host-` cookie.

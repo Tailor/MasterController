@@ -10,7 +10,7 @@ import { addFrameworkMethods, isFrameworkMethod } from './MasterControllerMethod
 const tools = new toolClass();
 
 // Enhanced error handling
-import { handleRoutingError, handleControllerError, sendErrorResponse, breakOffAnswer } from './error/MasterBackendErrorHandler.js';
+import { handleRoutingError, handleControllerError, sendErrorResponse, breakOffAnswer, actionBegins } from './error/MasterBackendErrorHandler.js';
 import { resolveControllerAuthorize } from './security/MasterAuth.js';
 import { resolveControllerSchemas, bindRequest, writeValidationProblem } from './security/MasterModelBinding.js';
 import { logger } from './error/MasterErrorLogger.js';
@@ -1165,6 +1165,7 @@ class MasterRouter {
                     let actionSucceeded = false;
                     const wrappedAction = errorHandlerMiddleware(
                         async function(...args){
+                            actionBegins(requestObject.response);
                             const returnValue = await action.apply(this, args);
                             actionSucceeded = true;
                             return returnValue;
@@ -1192,7 +1193,7 @@ class MasterRouter {
                                 });
                                 requestObject.response.end(json);
                             }
-                            if (!actionSucceeded) breakOffAnswer(requestObject.response);
+                            if (!actionSucceeded) breakOffAnswer(requestObject.response, { actionFailed: true });
                             if (actionSucceeded && !afterActionRan && control.__hasAfterAction(control, requestObject)) {
                                 holdScope(requestObject, whenAnswered(requestObject.response).then(runAfterAction));
                             }

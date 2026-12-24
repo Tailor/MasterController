@@ -780,13 +780,23 @@ const HEADERS_OF_THE_CONTENT = [
   'Accept-Ranges', 'Transfer-Encoding', 'Trailer', 'ETag', 'Last-Modified', 'Expires'
 ];
 
+/** The answers that an action has taken over. */
+const answersOfActions = new WeakSet();
+
+/** An action begins: from now on only its own failure may break its answer off. */
+function actionBegins(response) {
+  if (response) answersOfActions.add(response);
+}
+
 /**
  * An error came after the headers were sent. The status cannot tell it any more, and nobody would end the
  * answer: close the connection, so that the client sees a broken answer and does not wait for the rest.
- * A stream that is piped into the answer goes on, because it ends the answer itself.
+ * A stream that is piped into the answer goes on, because it ends the answer itself. So does the answer of an
+ * action that has begun, unless the action itself has failed: a filter or a middleware may fail beside a long one.
  */
-function breakOffAnswer(response) {
+function breakOffAnswer(response, { actionFailed = false } = {}) {
   if (!response || !response.headersSent || response.writableEnded || typeof response.destroy !== 'function') return;
+  if (!actionFailed && answersOfActions.has(response)) return;
   if (response.listenerCount('unpipe') > 0) return;
   // What was written goes out first: a browser that has nothing at all may send the request again
   setImmediate(() => { if (!response.writableEnded) response.destroy(); });
@@ -873,4 +883,5 @@ export { BACKEND_ERROR_CODES,
   handleFileReadError,
   forgetPreparedAnswer,
   breakOffAnswer,
+  actionBegins,
   sendErrorResponse };

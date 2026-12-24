@@ -10,12 +10,26 @@ import { boot, addController, send, logged } from './helpers.js';
 
 const begin = (obj) => { obj.response.writeHead(200, { 'Content-Type': 'text/plain' }); obj.response.write('begin'); };
 
+/** Ten events, one every 10 ms: the action has returned long before the last one. */
+const events = (obj) => {
+    begin(obj);
+    let sent = 0;
+    const timer = setInterval(() => { obj.response.write(` ${++sent}`); if (sent === 10) { clearInterval(timer); obj.response.end(); } }, 10);
+};
+
 class AnswersController {
     constructor() {
         this.beforeAction('filtered', function half(obj) { begin(obj); throw new Error('the filter failed'); });
         this.beforeAction('denied', function denies() { this.returnJsonStatus(403, { error: 'no' }); });
         this.beforeAction('away', function leaves() { this.redirectTo('/login'); });
+        this._filterTimeout = 30;
+        this.beforeAction('failsBeside', async function records() { this.next(); await sleep(5); throw new Error('the records are away'); });
+        this.beforeAction('slowBeside', async function records() { this.next(); await sleep(60); });
     }
+    failsBeside(obj) { events(obj); }
+    slowBeside(obj) { events(obj); }
+    middlewareBeside(obj) { events(obj); }
+    constraintBeside(obj) { events(obj); }
     half(obj) { begin(obj); throw new Error('the action failed'); }
     async halfLater(obj) { begin(obj); await sleep(5); throw new Error('the action failed'); }
     filtered() {}
@@ -49,8 +63,10 @@ before(async () => {
         master.useApiVersioning();
         master.useRequestLocalization({ supportedCultures: ['en', 'de'], resources: { de: { hello: 'Hallo' }, en: { hello: 'Hello' } } });
         master.pipeline.map('/broken-middleware', (branch) => branch.use((ctx) => { begin(ctx); throw new Error('the middleware failed'); }));
+        master.pipeline.use(async (ctx, next) => { await next(); if (ctx.pathName === 'middlewarebeside') ctx.response.setHeader('X-Time', '1'); });
         addController(master, 'answers', AnswersController, Object.fromEntries(
             Object.getOwnPropertyNames(AnswersController.prototype).filter((name) => name !== 'constructor').map((name) => [`/${name}`, name])));
+        master.router.start().route('/constraint', 'answers#constraintBeside', 'get', async function () { this.next(); await sleep(5); throw new Error('the constraint failed'); });
     }));
 });
 after(() => client.close());
@@ -70,6 +86,12 @@ async function breaksOff(path) {
 for (const [who, path] of [['an action', '/half'], ['an async action', '/halflater'], ['a filter', '/filtered'], ['a middleware', '/broken-middleware']]) {
     test(`${who} that fails after its headers does not leave the browser waiting`, async () => {
         assert.equal(await breaksOff(path), true);
+    });
+}
+
+for (const [who, path] of [['a filter that fails', '/failsbeside'], ['a filter that takes too long', '/slowbeside'], ['a middleware that fails', '/middlewarebeside'], ['a constraint that fails', '/constraint']]) {
+    test(`${who} beside a long answer does not cut it off`, async () => {
+        assert.equal((await send(port, { path })).text, 'begin 1 2 3 4 5 6 7 8 9 10');
     });
 }
 

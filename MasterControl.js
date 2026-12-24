@@ -17,6 +17,7 @@ import MasterActionFilters from './MasterActionFilters.js';
 import SecurityEnforcement from './security/SecurityEnforcement.js';
 import { MasterPipeline } from './MasterPipeline.js';
 import { breakOffAnswer, forgetPreparedAnswer } from './error/MasterBackendErrorHandler.js';
+import { toError } from './error/MasterErrorHandler.js';
 import { MasterTimeout } from './MasterTimeout.js';
 import { MasterRouter } from './MasterRouter.js';
 import { MasterRequest, RequestError, parseRequestUrl, closeAfterBody, endAfterBody } from './MasterRequest.js';
@@ -658,29 +659,47 @@ class MasterControl {
      */
     createScope(){
         const scope = Object.create(this.requestList);   // inherit app singletons
-        const built = new Set();                          // scoped instances this scope constructed
+        const built = new Map();                          // scoped instances this scope constructed -> the ones they were built on
+        let builtOn = null;                               // of the service whose constructor runs now
         for (const [key, className] of Object.entries(this._scopedList)) {
             let instance;   // block-scoped per key
             Object.defineProperty(scope, key, {
                 configurable: true, enumerable: true,
                 get(){
-                    if (instance === undefined) { instance = new className(scope); built.add(instance); }
+                    if (instance === undefined) {
+                        const around = builtOn;
+                        const mine = builtOn = new Set();
+                        try { instance = new className(scope); } finally { builtOn = around; }
+                        built.set(instance, mine);
+                    }
+                    if (builtOn) builtOn.add(instance);
                     return instance;
                 },
             });
         }
+        // A service may still use others in its close(). So it goes before those that its constructor has read, and a
+        // class that takes no scope, as a database context does, goes last. Else the first one that was used goes first.
+        const nextToClose = () => {
+            const left = [...built.keys()];
+            const free = left.filter((one) => !left.some((other) => built.get(other).has(one)));
+            return free.find((one) => one?.constructor?.length > 0) ?? free[0] ?? left[0];
+        };
         Object.defineProperty(scope, 'dispose', {
             enumerable: false, configurable: true,
             value: async function(){
-                // The last one first: a service may still use in its close() what it was built on
                 while (built.size > 0) {
-                    const inst = [...built].pop();
+                    const inst = nextToClose();
                     built.delete(inst);   // taken out first: no second dispose() closes it again
                     try {
                         if (inst && typeof inst.close === 'function') await inst.close();
                         else if (inst && typeof inst.dispose === 'function') await inst.dispose();
                         else if (inst && typeof inst.reset === 'function') inst.reset();
-                    } catch (_) { /* best-effort teardown */ }
+                    } catch (thrown) {
+                        // The others are closed all the same. What this one still had to write may be lost, so say it.
+                        const error = toError(thrown);
+                        logger.warn({ code: 'MC_SCOPE_CLOSE_FAILED', message: `Closing the scoped service ${inst?.constructor?.name || ''} failed`,
+                            error: error.message, stack: error.stack });
+                    }
                 }
             },
         });
@@ -1549,8 +1568,10 @@ class MasterControl {
 
             // A folder on the way may be a link as well: `public/files -> /srv/data`.
             const folder = stats.isDirectory() ? resolvedPath : path.dirname(resolvedPath);
-            const relativeFolder = path.relative(resolvedStaticRoot, folder);
-            if (relativeFolder && fs.realpathSync(folder) !== path.join(fs.realpathSync(resolvedStaticRoot), relativeFolder)) {
+            // Only those below the root count, which may be a link itself.
+            const behindLink = (at) => at !== resolvedStaticRoot && at.length > resolvedStaticRoot.length
+                && (fs.lstatSync(at).isSymbolicLink() || behindLink(path.dirname(at)));
+            if (behindLink(folder)) {
                 logger.warn({
                     code: 'MC_SECURITY_SYMLINK_BLOCKED',
                     message: 'Folder behind a symlink blocked from static serving',
