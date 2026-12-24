@@ -42,7 +42,9 @@ const NOSQL_INJECTION_PATTERNS = [
   /\$lt/gi,
   /\$regex/gi,
   /\$nin/gi,
-  /\$in/gi
+  /\$in/gi,
+  // Every other operator, as the name of a field: {"$or": or {"$exists":
+  /"\$[a-z]+":/gi
 ];
 
 // Command injection patterns
@@ -76,7 +78,7 @@ const EMAIL_REGEX = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-
 const URL_REGEX = /^https?:\/\/(www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_+.~#?&//=]*)$/;
 
 // UUID validation regex
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-5][0-9a-f]{3}-[089ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-8][0-9a-f]{3}-[089ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 class MasterValidator {
   constructor(options = {}) {
@@ -120,6 +122,7 @@ class MasterValidator {
     }
 
     // Pattern check
+    if (pattern) pattern.lastIndex = 0; // with the flag g it remembers where it was
     if (pattern && !pattern.test(sanitized)) {
       return this._handleError('PATTERN_MISMATCH', `${name} does not match required pattern`, { input });
     }
@@ -137,7 +140,8 @@ class MasterValidator {
       name = 'input'
     } = options;
 
-    const parsed = parseInt(input, 10);
+    // parseInt() would read the text of a number: 1 of 1e+21, 5 of 5e-7
+    const parsed = Number.isFinite(input) ? Math.trunc(input) : parseInt(input, 10);
 
     if (isNaN(parsed)) {
       return this._handleError('INVALID_INTEGER', `${name} must be a valid integer`, { input });
@@ -203,7 +207,8 @@ class MasterValidator {
 
     const trimmed = input.trim();
 
-    if (!URL_REGEX.test(trimmed)) {
+    // The scheme is checked below, against allowedProtocols
+    if (!URL_REGEX.test(trimmed.replace(/^[a-z][a-z0-9+.-]*:(?=\/\/)/i, 'https:'))) {
       return this._handleError('INVALID_URL', `${name} is not a valid URL`, { input });
     }
 
@@ -232,15 +237,16 @@ class MasterValidator {
 
     // v2.1.0: length-cap BEFORE regex. A UUID is exactly 36 chars
     // (8-4-4-4-12 hex + 4 hyphens); anything longer is invalid.
-    if (input.length > 36) {
+    const trimmed = input.trim();
+    if (trimmed.length > 36) {
       return this._handleError('INVALID_UUID', `${name} exceeds UUID max length (36)`, { input });
     }
 
-    if (!UUID_REGEX.test(input.trim())) {
+    if (!UUID_REGEX.test(trimmed)) {
       return this._handleError('INVALID_UUID', `${name} is not a valid UUID`, { input });
     }
 
-    return { valid: true, value: input.trim() };
+    return { valid: true, value: trimmed };
   }
 
   /**
@@ -492,6 +498,10 @@ class MasterValidator {
 
     if (Array.isArray(obj)) {
       return obj.map(item => this.sanitizeObject(item));
+    }
+
+    if (obj instanceof Date) {
+      return obj; // has no text of its own to clean
     }
 
     if (typeof obj === 'object') {

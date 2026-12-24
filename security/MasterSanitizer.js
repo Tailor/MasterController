@@ -305,6 +305,7 @@ class MasterSanitizer {
    * Use this for displaying user input as text (not HTML)
    */
   encodeHTML(str) {
+    if (typeof str === 'number' || typeof str === 'bigint') return String(str);
     if (!str || typeof str !== 'string') {
       return '';
     }
@@ -326,13 +327,9 @@ class MasterSanitizer {
       return '';
     }
 
-    return str
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#x27;/g, "'")
-      .replace(/&#x2F;/g, '/');
+    // In one go: what comes out of `&amp;lt;` is the text `&lt;`, not a tag
+    const characters = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#x27;': "'", '&#x2F;': '/' };
+    return str.replace(/&(?:amp|lt|gt|quot|#x27|#x2F);/g, (entity) => characters[entity]);
   }
 
   /**
@@ -353,8 +350,9 @@ class MasterSanitizer {
     if (!props || typeof props !== 'object') {
       return {};
     }
+    if (props instanceof Date) return props; // has no text of its own to clean
 
-    const sanitized = {};
+    const sanitized = Array.isArray(props) ? [] : {};
 
     for (const [key, value] of Object.entries(props)) {
       // Skip internal props
