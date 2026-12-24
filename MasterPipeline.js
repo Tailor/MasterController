@@ -11,6 +11,25 @@ const HTTP_STATUS = {
     INTERNAL_ERROR: 500
 };
 
+/** A path in small letters with its percent-encoded letters as text, segment by segment. */
+function decodePath(requestPath) {
+    return requestPath.split('/').map((segment) => {
+        try { return decodeURIComponent(segment).toLowerCase(); } catch (_) { return segment; }
+    }).join('/');
+}
+
+/**
+ * An error came after the headers were sent. The status cannot tell it any more, and nobody would end the
+ * answer: close the connection, so that the client sees a broken answer and does not wait for the rest.
+ * A stream that is piped into the answer goes on, because it ends the answer itself.
+ */
+function breakOffAnswer(response) {
+    if (!response || !response.headersSent || response.writableEnded || typeof response.destroy !== 'function') return;
+    if (response.listenerCount('unpipe') > 0) return;
+    // What was written goes out first: a browser that has nothing at all may send the request again
+    setImmediate(() => { if (!response.writableEnded) response.destroy(); });
+}
+
 class MasterPipeline {
     constructor(master) {
         this.middleware = [];
@@ -111,7 +130,8 @@ class MasterPipeline {
 
         // Wrap branch in conditional middleware
         const conditionalMiddleware = async (ctx, next) => {
-            const requestPath = ctx.pathName || ctx.request.url;
+            // '' is the home page
+            const requestPath = typeof ctx.pathName === 'string' ? ctx.pathName : ctx.request.url;
 
             if (this._pathMatches(requestPath, path)) {
                 // Execute branch pipeline
@@ -194,8 +214,10 @@ class MasterPipeline {
                     // Terminal middleware - don't pass next
                     await current.handler(context);
                 } else {
-                    // Regular middleware - pass next
-                    await current.handler(context, next);
+                    // Regular middleware - pass next. A second call does nothing: it would go on
+                    // behind a middleware that has stopped the request.
+                    let rest;
+                    await current.handler(context, () => (rest ??= next()));
                 }
             } catch (error) {
                 completed = false;
@@ -240,6 +262,8 @@ class MasterPipeline {
                 if (!context.response.headersSent) {
                     context.response.statusCode = HTTP_STATUS.INTERNAL_ERROR;
                     context.response.end('Internal Server Error');
+                } else {
+                    breakOffAnswer(context.response);
                 }
                 return;
             }
@@ -276,6 +300,8 @@ class MasterPipeline {
 
         if (typeof pattern === 'string') {
             pattern = '/' + pattern.replace(/^\/|\/$/g, '');
+            // '/über-uns' comes percent-encoded, as it does for the router
+            if (/[^\x21-\x7E]/.test(pattern)) requestPath = decodePath(requestPath);
 
             // Wildcard support: /api/* matches /api/users, /api/posts, etc.
             if (pattern.endsWith('/*')) {
@@ -288,6 +314,7 @@ class MasterPipeline {
         }
 
         if (pattern instanceof RegExp) {
+            pattern.lastIndex = 0;   // with the flag g or y it would go on where the last request ended
             return pattern.test(requestPath);
         }
 
@@ -394,4 +421,4 @@ class MasterPipeline {
 }
 
 // Export for MasterControl to register (prevents circular dependency)
-export { MasterPipeline };
+export { MasterPipeline, breakOffAnswer };
