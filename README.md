@@ -25,6 +25,7 @@ MasterController is an MVC server framework for Node.js. It has a middleware pip
 
 | Version | What changed |
 |---|---|
+| **2.19.0** | **Every fault that we know of, in one version.** About 160 repairs, some of them of the security. Static files answer `Range` requests. |
 | **2.18.0** | **The log says which one.** Path, type, file name and the text of the error are in `details` of an entry. |
 | **2.17.0** | **The newest packages.** `glob` and `winston` are gone, `prom-client` is `@prometheus-io/client` now. |
 | **2.16.1** | **Repair.** An answer that comes before the end of the body reaches the client through the rewrites of Next.js too. |
@@ -1785,9 +1786,9 @@ Without any setting, a request has at most:
 - **10 files**
 - **50 MB per file**
 - **100 MB in all files together**
-- 1,000 form fields with 20 MB together
+- 1,000 form fields with 20 MB together. This number (`formidable.maxFields`) also holds for a form without files
 
-A request over one of these limits is answered with `413`, and the action does not run. Empty files are refused with `400`. A file input in which the visitor chose nothing is not a file: it is left out of `files`.
+A request over one of these limits is answered with `413`, and the action does not run. Empty files are refused with `400`. A file input in which the visitor chose nothing is not a file: it is left out of `files`. Fields with the same name are a list.
 
 #### Request Body Size Limits
 
@@ -2036,7 +2037,9 @@ Files over 1 MB are streamed, smaller ones are read into memory. There is nothin
 
 ### HTTP Caching with ETags
 
-Static files have an `ETag` made of size and date. A browser that has the file already gets `304`.
+Static files have an `ETag` made of size and date, and a `Last-Modified`. A browser that has the file already gets `304`.
+
+A request with a `Range` header gets that part of the file with `206`, so a video can be played from the middle and a download can go on where it stopped (2.19.0). With `If-Range`, a file that has changed since comes as a whole.
 
 | File | `Cache-Control` |
 |---|---|

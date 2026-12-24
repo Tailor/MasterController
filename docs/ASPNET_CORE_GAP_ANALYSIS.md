@@ -40,7 +40,7 @@ Every ASP.NET Core building block (hosting, DI, configuration, middleware, routi
 | Localization | `IStringLocalizer`, request culture | `master.useRequestLocalization()` | have |
 | Testing | `WebApplicationFactory` / `TestServer` (no port) | `master.createTestClient()`, on a free local port | have |
 | Minimal APIs | `app.MapGet(path, handler)` | `master.map.get(path, handler)` | have |
-| File results / streaming | `File()`, ranges, streaming | `this.file()`, streaming of static files | partial: no range requests |
+| File results / streaming | `File()`, ranges, streaming | `this.file()`, streaming of static files with ranges | partial: `this.file()` has no ranges |
 
 ## What is still missing
 

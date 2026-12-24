@@ -39,7 +39,8 @@ master.configuration.onChange((cfg, key) => { });   // called by set() with the 
 master.configuration.reload();                      // read the files again
 ```
 
-With `master.configurationReloadOnChange = true` (before `setupServer()`) a changed JSON file is read again by itself.
+With `master.configurationReloadOnChange = true` (before `setupServer()`) a changed JSON file is read again by itself, within half a second. The framework looks at the files, so this also
+works for a file on a mounted folder and for one that an editor or a container replaces.
 
 Replace the default layering: `master.buildConfiguration({ sources: (cfg) => cfg.addJsonFile('settings.json', { optional: false }).addEnvironmentVariables('MYAPP_').addCommandLine() })`. Other builders: `addUserSecrets(id)`, `addInMemory(obj)`.
 

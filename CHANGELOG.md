@@ -1,5 +1,60 @@
 # MasterController Changelog
 
+## 2.19.0 — every fault that we know of, in one version
+
+**Upgrade.** `npm install mastercontroller@^2.19.0`. Most apps have nothing to change. There are about 160 repairs, each with a test that fails on 2.18.0. The security ones are a good reason not to wait.
+
+### Security
+
+- **A token signed with a public key was accepted.** A scheme with a `publicKey` and no `secret` checked an `HS256` token with that key, which everybody may know. An HS* token is only checked with `secret` now.
+- **A cookie of one scheme signed its owner in with another one**, when two cookie schemes had the same secret.
+- **`csrf: undefined`** in the settings, as from a variable that is not set, switched the protection off. So did other options that are `undefined`. They have their default now.
+- **A JSON body that was too deep for `sanitizeInputs`** went to the action uncleaned. It is refused with `400`.
+- **An `authorize()` that returns a promise**, for the health address or the metrics, let everybody in.
+- **`pipeline.map()` with a RegExp that has the flag `g`** guarded every second request, `map('/')` did not hold for a home page with a query, and a path with letters outside ASCII or with capitals was not found.
+- **A route with `authorize` inside a group with `allowAnonymous`** was open. `roles: []` let everybody in who had signed in; it lets nobody in.
+- **`redirectTo()`** went to another host for an address such as `//evil.example` when a tab or a space stood before it.
+- **`readFileWithinRoot()` and the static files** followed a folder that is a link out of the root.
+- **The output cache** could give the page of one address, host or user to another one in rare cases.
+- **The rotation of the log file** also deleted other files whose names began in the same way.
+- **An uploaded part with a type and no file name** ended the process.
+
+### What an app may have to change
+
+- **An action that fails after it has sent its headers closes the connection.** The browser then knows that the answer is not whole. Before, it waited, or took half a file for the file.
+- **`POST`, `PUT` and `DELETE` to the path of a static file reach your routes.** Before, they got the file.
+- **A folder in `public/` that is a symbolic link gives `404`**, as a file that is one always did. `public/` itself, or `master.staticRoot`, may be a link.
+- **A list of more than 20 values in a form is a list**, not an object with numbers as keys. More fields than `formidable.maxFields` (1,000) are refused with `413`, also in a form without files; before, the rest was missing.
+- **A file input in which nothing was chosen** is left out of `files`, and the form is accepted.
+- **Model binding is stricter**: a whole number over 2^53, a day that does not exist (30 February), a text such as `"3 apples"` for a date, and a list for an `enum` are refused with `400`. A route id over 2^53 is `404`.
+- **People who signed in with one of two cookie schemes that share a secret** sign in once more. An empty list of secrets stops the start.
+- **`expiresIn: 0` is a token whose time is over**, and `ttlMs: 0` an entry that is not kept. Before, both were the default.
+- **Sessions with `rolling: false` end at `maxAge`**, and `getSession()` does not return one that has ended. With `useFingerprint` behind a proxy, the address is that of the visitor.
+- **`exitOnUncaughtException = false` keeps the process running.** Before, it had no effect. An uncaught error is in the log once.
+- **A health check that is not critical** makes the app `Degraded` with `200` and no longer `Unhealthy`. A check that returns `false` has failed. The memory check compares with what Node.js may take, not with what it has reserved so far.
+- **A number with zeros in front from the environment**, such as `ZIP=01234`, stays a text.
+- **Two routes to one action have an `operationId` of their own** in the OpenAPI document. Clients that you generate from it can get another name for the second one.
+- What is in the output cache of Redis is not found after the update: its keys are others. It fills again by itself.
+
+### New
+
+- **Parts of static files.** `Range` and `If-Range` are answered with `206` and `416`: a video can be played from the middle, and a download goes on where it stopped. `If-None-Match` with a list and `If-Modified-Since` give `304`.
+- `formidable.allowEmptyFiles: true` lets an empty upload through. `pipelineRateLimit()` reads `master.trustedProxies` when it has no list of its own.
+
+### Also repaired
+
+- **Answers:** a redirect keeps its query, hash and letters; `redirectToAction()` keeps the language and the version; `returnJson()` without a value writes `null`; `204` and `304` announce no body; an error page has nothing of the answer that was prepared before; an action or a middleware may throw anything, also `null`.
+- **Forms:** two fields with one name are a list in a form with files too, an address may have more than 1,000 values, and a JSON body that is only a value says so.
+- **Compression:** a part that is written arrives at once, `q=0` is heard, a slow client is waited for, and a compressed answer does not offer its parts.
+- **Caches:** what is loaded while its entry is removed is not kept, a store that is away does not fail the app, and a short entry in Redis does not shorten the life of its tag.
+- **Sessions:** a request that comes late with the old id does not end the session, `request.session = null` empties it, and `destroy()` removes a `__Host-` cookie.
+- **Limits:** a clock that is set back locks nobody out, and two limits with one store do not switch each other off.
+- **Validators:** a pattern with the flag `g` or `y` gives the same answer each time; `decodeHTML()` is the way back from `escapeHTML()`; lists and dates stay what they are in `sanitizeObject()`.
+- **OpenAPI, languages and versions:** `null` in OpenAPI 3.1, the route that really answers, languages with three parts, a language with `q=0`, a broken culture cookie, and a text that is missing comes from the default language.
+- **Server:** a renewed certificate reaches every client, `hstsMaxAge: 0` stays 0, files have the HSTS header, an interval of a month waits for a month, and when a service cannot start, those that run already are stopped.
+- **Configuration:** a changed file is always seen, also when it is replaced twice within a moment; options are valid again when the configuration is; one element of a list can be replaced; a file with a BOM is read.
+- **Log and metrics:** a line is written whatever is in it; a request whose client leaves has its access line; `metricsMax` holds with `@prometheus-io/client`; the modules of `monitoring/` do not keep a process alive.
+
 ## 2.18.0 — the log says which one
 
 **Upgrade.** `npm install mastercontroller@^2.18.0`. Nothing to change in an app.

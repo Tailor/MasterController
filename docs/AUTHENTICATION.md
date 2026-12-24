@@ -36,7 +36,7 @@ master.auth.addCookie('cookie', {
 });
 master.auth.setDefaultScheme('bearer');     // DefaultAuthenticateScheme (the first one you add, unless you set it)
 
-master.auth.addPolicy('AdminOnly', { roles: ['admin'] });                          // any of the roles
+master.auth.addPolicy('AdminOnly', { roles: ['admin'] });                          // any of the roles. An empty list lets nobody in
 master.auth.addPolicy('Verified', { claims: { email_verified: true } });           // all claims must match. true: the claim is there and not false; other values are compared as text
 master.auth.addPolicy('Senior', (user, requestObject) => Number(user.findFirst('level')) >= 5);
 ```

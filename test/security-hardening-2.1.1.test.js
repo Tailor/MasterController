@@ -200,7 +200,7 @@ test('MasterRequest form field __proto__ does not mutate object prototype', () =
     // MasterRequest does and confirm assigning __proto__ doesn't affect a
     // separate plain object.
     const fields = Object.create(null); // v2.1.1 fix: null-proto container
-    fields.__proto__ = { polluted: true }; // eslint-disable-line no-proto
+    fields.__proto__ = { polluted: true };  
     fields.constructor = { prototype: { pwn: 1 } };
     const other = {};
     assert.equal(other.polluted, undefined, 'Object.prototype must not be polluted');

@@ -59,7 +59,7 @@ session cookie, so nothing is stored. With `rolling: false` only a visitor's fir
 
 `master.cache` keeps up to 5,000 entries in this process and drops the one unused for longest when it is full. `ttlMs` is the
 life of an entry, `slidingMs` the time it may stay unread; with both, only `slidingMs` counts. Without either, an entry stays
-until it is removed. A value that is being loaded while its entry is written or evicted is not stored. When the store cannot be reached, `getOrCreate()`
+until it is removed. A value whose time is over already, as with `ttlMs: 0`, is not kept. A value that is being loaded while its entry is written or evicted is not stored. When the store cannot be reached, `getOrCreate()`
 runs the function each time and writes `MC_CACHE_STORE_FAILED` into the log; `get()` and `set()` reject. You get the stored object itself back, not a copy: do not change it.
 
 For another size, or for several processes, replace the store:

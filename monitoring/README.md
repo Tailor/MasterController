@@ -64,7 +64,7 @@ master.pipeline.use(health.middleware());
 
 A check fails when it throws, takes too long, or returns `false` or `{ healthy: false }`.
 
-`200` with `healthy`; `503` with `degraded` when a check fails, or when the memory that Node.js has reserved so far is 90 % full. The second reason says little: Node.js reserves more when it needs it. Do not use this address to
+`200` with `healthy`; `503` with `degraded` when a check fails, or when the memory in use is over 90 % of what Node.js may take (`heapLimit`, see `node --max-old-space-size`). Do not use this address to
 restart containers.
 
 The module also exports `healthCheck`, a ready object with the default options; it leaves the details out when `NODE_ENV` is `production`. `createAPIHealthCheck(url)` asks another service. Use it with care: when that service fails,
@@ -238,7 +238,7 @@ They count only for the ready objects of the modules, not for objects that you c
 |---|---|
 | `MC_MEMORY_HIGH`, `MC_MEMORY_LEAK_DETECTED` | [Memory monitor](#memory-monitor) |
 | `MC_PERF_SLOW_REQUEST`, `MC_PERF_VERY_SLOW_COMPONENT` | [Profiler](#profiler) |
-| `MC_HEALTH_MEMORY_HIGH` | The reserved memory is 90 % full, see [Health checks](#health-checks) |
+| `MC_HEALTH_MEMORY_HIGH` | Over 90 % of the memory that Node.js may take is in use, see [Health checks](#health-checks) |
 | `MC_HEALTH_UNAUTHENTICATED`, `MC_METRICS_UNAUTHENTICATED` | The address is open to everybody: set `authorize` |
 | `MC_PROMETHEUS_SIMPLE_MODE` | `@prometheus-io/client` is not installed |
 
