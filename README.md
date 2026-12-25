@@ -25,6 +25,7 @@ MasterController is an MVC server framework for Node.js. It has a middleware pip
 
 | Version | What changed |
 |---|---|
+| **2.20.0** | A refusal that a filter [returns](#thisreturnjsondata-options) is sent, and a returned value is sent with the status that the app set. |
 | **2.19.0** | **Every fault that we know of, in one version.** About 160 repairs, some of them of the security. Static files answer `Range` requests. |
 | **2.18.0** | **The log says which one.** Path, type, file name and the text of the error are in `details` of an entry. |
 | **2.17.0** | **The newest packages.** `glob` and `winston` are gone, `prom-client` is `@prometheus-io/client` now. |
@@ -649,7 +650,7 @@ class UsersController {
 export default UsersController;
 ```
 
-The framework adds its own methods to each controller. Your action wins when it has the name of one, such as `close`, `file`, `created` or `validate`. In that controller `this.created()` is then your action and no longer the method of this page. A name that starts with `_` belongs to the framework. A framework method is not an action: a route to one that your controller does not have itself answers `500`, "action not found". When an action returns a value and sent no answer, the value is sent as JSON.
+The framework adds its own methods to each controller. Your action wins when it has the name of one, such as `close`, `file`, `created` or `validate`. In that controller `this.created()` is then your action and no longer the method of this page. A name that starts with `_` belongs to the framework. A framework method is not an action: a route to one that your controller does not have itself answers `500`, "action not found". When an action returns a value and sent no answer, the value is sent as JSON, with the status set on the response, a `status` of 400–599 in the value, or `200`.
 
 ### Controller API
 
@@ -800,7 +801,7 @@ class UsersController {
 - `this.afterAction(actionList, callback)` - Run after specific actions, once the action has ended without an error.
 - `this.next()` - Continue from a `beforeAction` to the next one, and from the last one to the action.
 
-Several filters for one action run in the order in which you added them, one after the other. A filter that answers, or does not call `this.next()`, ends the request: neither the next filter nor the action runs. Call `next()` at the end of a filter, after its checks. A filter has 5 seconds.
+Several filters for one action run in the order in which you added them, one after the other. A filter that answers, or does not call `this.next()`, ends the request: neither the next filter nor the action runs. An object or a list that it returns without calling `next()` is its answer and is sent as JSON. Call `next()` at the end of a filter, after its checks. A filter has 5 seconds.
 
 ---
 

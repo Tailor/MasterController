@@ -14,7 +14,7 @@ import { handleRoutingError, handleControllerError, sendErrorResponse, breakOffA
 import { resolveControllerAuthorize } from './security/MasterAuth.js';
 import { resolveControllerSchemas, bindRequest, writeValidationProblem } from './security/MasterModelBinding.js';
 import { logger } from './error/MasterErrorLogger.js';
-import { stringifyResponse } from './MasterJson.js';
+import { sendReturned } from './MasterJson.js';
 import { performanceTracker, errorHandlerMiddleware } from './error/MasterErrorMiddleware.js';
 
 // Security - Input validation and sanitization
@@ -1179,20 +1179,7 @@ class MasterRouter {
                         .then((returnValue) => {
                             // Auto-send return value as JSON if controller returned data
                             // and no response was sent yet (e.g., overridden returnJson pattern)
-                            if (returnValue !== undefined && returnValue !== null
-                                && !requestObject.response.headersSent && !requestObject.response._headerSent) {
-                                const json = stringifyResponse(returnValue);
-                                // Use status field from return value as HTTP status code if it's a valid 4xx/5xx code
-                                const httpStatus = (returnValue && typeof returnValue.status === 'number' && returnValue.status >= 400 && returnValue.status <= 599)
-                                    ? returnValue.status
-                                    : 200;
-
-                                requestObject.response.writeHead(httpStatus, {
-                                    'Content-Type': 'application/json',
-                                    'Content-Length': Buffer.byteLength(json, 'utf8')
-                                });
-                                requestObject.response.end(json);
-                            }
+                            sendReturned(requestObject.response, returnValue);
                             if (!actionSucceeded) breakOffAnswer(requestObject.response, { actionFailed: true });
                             if (actionSucceeded && !afterActionRan && control.__hasAfterAction(control, requestObject)) {
                                 holdScope(requestObject, whenAnswered(requestObject.response).then(runAfterAction));
